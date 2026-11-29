@@ -20,7 +20,7 @@ const COLORS = {
 let gameInstance = null;
 let key = null;
 let wasDown = false;
-let visible = true;
+let visible = false;
 let entries = [];
 let pollTimer = null;
 let retryTimer = null;
@@ -201,6 +201,7 @@ function drawBorders(hud) {
             log("outline skipped " + anchor.id + " (no overlay host)");
         }
     }
+    applyVisibility(visible);
     log("drawn=" + entries.length + " visible=" + visible);
 }
 
@@ -233,10 +234,9 @@ function ensureBorders() {
     }
 }
 
-function setVisible(next) {
-    visible = next;
+function applyVisibility(show) {
     const UE = require("ue");
-    const visibility = visible ? UE.ESlateVisibility.Visible : UE.ESlateVisibility.Collapsed;
+    const visibility = show ? UE.ESlateVisibility.Visible : UE.ESlateVisibility.Collapsed;
     for (const entry of entries) {
         try {
             entry.widget.SetVisibility(visibility);
@@ -245,6 +245,11 @@ function setVisible(next) {
             // ignore
         }
     }
+}
+
+function setVisible(next) {
+    visible = next;
+    applyVisibility(visible);
     log(visible ? "shown" : "hidden");
 }
 
