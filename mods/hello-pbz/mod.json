@@ -1,0 +1,14 @@
+{
+  "name": "Hello PBZ",
+  "folder": "hello-pbz",
+  "author": "richardo2016",
+  "version": "0.1.0",
+  "description": "Minimal PBZModLoader mod: logs its start and shows a short toast, with a working stop() for hot reload.",
+  "kind": "pbzmodloader",
+  "game": "phantombladezero",
+  "gameFolder": "PBZ",
+  "modsPath": "ProjectPBZ\\PBZModLoader\\mods",
+  "gameVersion": "CL-304629_JKS-17496",
+  "engine": "UE5_7",
+  "pbzmodloader": "2.1.0"
+}
