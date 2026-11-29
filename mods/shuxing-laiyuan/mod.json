@@ -1,0 +1,14 @@
+{
+  "name": "属性来源",
+  "folder": "shuxing-laiyuan",
+  "author": "richardo2016",
+  "version": "0.3.0",
+  "description": "属性来源面板：黑石 / 杀气琥珀的数量、永久加成与角色实时属性；血条和杀气条右端常驻当前/上限。F7 开关面板。",
+  "kind": "pbzmodloader",
+  "game": "phantombladezero",
+  "gameFolder": "PBZ",
+  "modsPath": "ProjectPBZ\\PBZModLoader\\mods",
+  "gameVersion": "CL-304629_JKS-17496",
+  "engine": "UE5_7",
+  "pbzmodloader": "2.1.0"
+}

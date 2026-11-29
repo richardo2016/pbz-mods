@@ -14,8 +14,7 @@ Every mod must export `stop()` and clean up its timers and events there.
 
 | Mod | Folder | What it does |
 | --- | --- | --- |
-| Hello PBZ | `mods/hello-pbz` | Minimal example: logs its start and shows a short toast. |
-| Attribute Sources | `mods/stat-panel` | Shows black stone / amber counts and their permanent bonuses. Toggle with `F7`. |
+| 属性来源 (Attribute Sources) | `mods/shuxing-laiyuan` | Shows black stone / amber counts, their permanent bonuses and live character stats. It also keeps `current/max` on the right end of the player health and Shachi bars. Toggle the panel with `F7`. |
 
 ## Install a mod
 
@@ -52,9 +51,16 @@ imports it and exports `stop()` for hot reload. `main.js` uses the game's
 
 Measured in game: the HUD content area is a centred **3200x1440 (20:9)**
 region (`UIScaleRule=ShortestSide`), and the game's own HUD elements sit about
-60 px inside it. `mods/stat-panel` uses that convention so its panel lines up
+60 px inside it. `mods/shuxing-laiyuan` uses that convention so its panel lines up
 with the potion slot on any screen wider than 20:9, and with the normal screen
 edge on 16:9.
+
+The player health and Shachi bars are material-driven, not layout-driven. Their
+widgets can report a tiny default `GetDesiredSize()` while the visible bar is
+much longer. `mods/shuxing-laiyuan` therefore anchors its `current/max`
+`TextBlock` with a fixed `HorizontalBox` spacer derived from `BarX` plus the
+Shachi end-glow offset. Do not derive the bar end by scaling `BarX`
+proportionally.
 
 ## License
 

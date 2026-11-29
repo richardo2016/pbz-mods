@@ -24,7 +24,7 @@ if (-not (Test-Path -LiteralPath $ModsDir)) {
 }
 
 foreach ($modDir in Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot "mods") -Directory) {
-    $meta = Get-Content -LiteralPath (Join-Path $modDir.FullName "mod.json") -Raw | ConvertFrom-Json
+    $meta = Get-Content -LiteralPath (Join-Path $modDir.FullName "mod.json") -Raw -Encoding UTF8 | ConvertFrom-Json
     $target = Join-Path $ModsDir $meta.folder
     New-Item -ItemType Directory -Force -Path $target | Out-Null
     Copy-Item -Path (Join-Path $modDir.FullName "*") -Destination $target -Recurse -Force

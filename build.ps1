@@ -22,7 +22,7 @@ foreach ($modDir in Get-ChildItem -LiteralPath $modsRoot -Directory) {
     if (-not (Test-Path -LiteralPath $metaPath)) {
         throw "Missing mod.json in $($modDir.FullName)"
     }
-    $meta = Get-Content -LiteralPath $metaPath -Raw | ConvertFrom-Json
+    $meta = Get-Content -LiteralPath $metaPath -Raw -Encoding UTF8 | ConvertFrom-Json
     foreach ($file in Get-ChildItem -LiteralPath $modDir.FullName -Recurse -Filter *.js) {
         node --check $file.FullName
         if ($LASTEXITCODE -ne 0) {

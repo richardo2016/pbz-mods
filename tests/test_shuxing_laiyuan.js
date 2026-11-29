@@ -1,5 +1,5 @@
 "use strict";
-// Node smoke test for stat-panel with stand-ins for the game's ue / puerts modules.
+// 属性来源 mod 的 Node 冒烟测试：用替身模拟游戏的 ue / puerts 模块。
 
 const assert = require("node:assert");
 const path = require("node:path");
@@ -7,7 +7,6 @@ const Module = require("node:module");
 
 function makeUE() {
     class Dummy {
-        constructor() {}
         SetText() {}
         SetFont() {}
         SetColorAndOpacity() {}
@@ -15,7 +14,12 @@ function makeUE() {
         SetPadding() {}
         SetContent() {}
         SetVisibility() {}
+        SetWidthOverride() {}
+        SetHeightOverride() {}
         AddChildToVerticalBox() {
+            return { SetPadding() {} };
+        }
+        AddChildToHorizontalBox() {
             return { SetPadding() {} };
         }
     }
@@ -23,6 +27,11 @@ function makeUE() {
         NewObject: () => new Dummy(),
         Border: { StaticClass: () => ({}) },
         VerticalBox: { StaticClass: () => ({}) },
+        HorizontalBox: { StaticClass: () => ({}) },
+        SizeBox: { StaticClass: () => ({}) },
+        Overlay: { StaticClass: () => ({}) },
+        Button: { StaticClass: () => ({}) },
+        Image: { StaticClass: () => ({}) },
         TextBlock: { StaticClass: () => ({}) },
         SlateColor: class { constructor() { this.SpecifiedColor = null; } },
         LinearColor: class { constructor() { this.R = 0; this.G = 0; this.B = 0; this.A = 0; } },
@@ -37,8 +46,21 @@ function makeUE() {
             GetEngineSubsystem: () => ({ AddWidget: () => true, RemoveWidget: () => {} }),
             GetWorldSubsystem: () => ({ GetUsePropAmount: () => 3 }),
         },
-        GameplayStatics: { GetPlayerController: () => ({ IsInputKeyDown: () => false }) },
+        GameplayStatics: {
+            GetPlayerController: () => ({ IsInputKeyDown: () => false }),
+            GetPlayerCharacter: () => ({}),
+        },
         Key: class { constructor(name) { this.KeyName = name; } },
+        BasicAttributeSet: { StaticClass: () => ({}) },
+        PBZBlueprintFunctionLibrary: {
+            MakeAttribute: () => ({}),
+            GetAttributeFromCharacter: () => 0,
+        },
+        PBZBackPackSubsystem: {
+            GetPropData: () => ({ ItemIcon: null }),
+        },
+        PBZHUDLayout: { GetHUDLayout: () => null },
+        Object: { Load: () => null },
     };
 }
 
@@ -60,7 +82,7 @@ console.warn = (...args) => {
 
 let mod;
 try {
-    mod = require(path.join(__dirname, "..", "mods", "stat-panel", "main.js"));
+    mod = require(path.join(__dirname, "..", "mods", "shuxing-laiyuan", "main.js"));
 }
 finally {
     Module._load = originalLoad;
@@ -69,8 +91,8 @@ finally {
 
 assert.ok(mod && typeof mod.stop === "function", "mod exports stop()");
 assert.strictEqual(mod.ready, true, "mod exports ready");
-assert.ok(logs.some((line) => line.includes("[StatPanel] started")), "mod logs its start");
+assert.ok(logs.some((line) => line.includes("[属性来源] started")), "mod logs its start");
 assert.doesNotThrow(() => mod.stop(), "stop() runs");
 assert.doesNotThrow(() => mod.stop(), "stop() is idempotent");
 
-console.log("stat-panel: tests passed");
+console.log("shuxing-laiyuan: tests passed");
