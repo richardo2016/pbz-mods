@@ -2505,8 +2505,6 @@ function probeActionBarButtons() {
                     return true;
                 }
                 seen[key] = true;
-                log("actionbar button " + widgetClass + ":" + safeNameOf(widget)
-                    + " size=" + size.x + "x" + size.y);
                 attachAppearanceGizmo(widget, [0.35, 1.0, 0.55],
                     "actionbar-button:" + widgetClass + ":" + safeNameOf(widget), base);
                 return true;
@@ -2738,13 +2736,6 @@ function attachAppearanceTextGizmos(UE, descriptionRoot, appearanceRoot) {
         return appearanceEntries.length;
     }
     dropAppearanceEntries();
-    probeDescriptionFields(descriptionRoot);
-    for (const item of candidates) {
-        const text = item.text.length > 48 ? item.text.slice(0, 48) + "..." : item.text;
-        log("appearance text d" + item.depth + " " + item.cls + ":" + item.name
-            + " size=" + (item.size ? item.size.x + "x" + item.size.y : "?")
-            + " vis=" + item.vis + " text=\"" + text + "\"");
-    }
     // 先算每个目标的绝对矩形，再选一个能包住它们的祖先 Overlay 当画布，
     // 避免挂到局部 Overlay（如 1024 宽）外面导致框跑到屏幕外。
     const rects = [];

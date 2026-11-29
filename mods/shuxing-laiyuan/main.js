@@ -2695,6 +2695,46 @@ function isHostAppearanceActive(host) {
     return true;
 }
 
+function isHostEquipmentActive(host) {
+    let equipment = null;
+    try {
+        equipment = host && host.WB_Character_V4 ? host.WB_Character_V4 : null;
+    }
+    catch (_) {
+        equipment = null;
+    }
+    if (!equipment) {
+        return false;
+    }
+    let size = null;
+    try {
+        const s = equipment.GetDesiredSize();
+        size = { x: Number(s.X), y: Number(s.Y) };
+    }
+    catch (_) {
+        size = null;
+    }
+    if (!size || !(size.x > 0) || !(size.y > 0)) {
+        return false;
+    }
+    if (!chainVisible(equipment)) {
+        return false;
+    }
+    try {
+        const switcher = host.WidgetSwitcher_31;
+        if (switcher && typeof switcher.GetActiveWidget === "function") {
+            const active = switcher.GetActiveWidget();
+            if (active) {
+                return safeFullNameOf(active) === safeFullNameOf(equipment);
+            }
+        }
+    }
+    catch (_) {
+        // fall through
+    }
+    return true;
+}
+
 function findCharacterHost() {
     try {
         const UE = require("ue");
@@ -2885,7 +2925,9 @@ function ensureHostVisible(host) {
         return;
     }
     const hostName = safeFullNameOf(host);
-    if (!isHostAppearanceActive(host)) {
+    const appearanceActive = isHostAppearanceActive(host);
+    const equipmentActive = isHostEquipmentActive(host);
+    if (!appearanceActive && !equipmentActive) {
         if (activeHostName && activeHostName === hostName) {
             activeHostName = "";
             removeDebugInputEntry(host);
@@ -2923,7 +2965,9 @@ function ensureHostVisible(host) {
     catch (error) {
         log("character focus failed: " + error);
     }
-    installAppearanceClass(appearance);
+    if (appearanceActive) {
+        installAppearanceClass(appearance);
+    }
 }
 
 function setupCharacterHost(host) {
@@ -2946,6 +2990,12 @@ function setupCharacterHost(host) {
         catch (error) {
             log("appearance class prep failed: " + error);
         }
+    }
+    try {
+        ensureSystembaseInput();
+    }
+    catch (error) {
+        log("systembase input from host failed: " + error);
     }
     ensureHostVisible(host);
 }
