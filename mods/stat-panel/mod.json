@@ -1,0 +1,14 @@
+{
+  "name": "Attribute Sources",
+  "folder": "stat-panel",
+  "author": "richardo2016",
+  "version": "0.1.0",
+  "description": "Shows the permanent stat sources (black stones, amber) and fragment counts on a small HUD panel. Toggle with F7.",
+  "kind": "pbzmodloader",
+  "game": "phantombladezero",
+  "gameFolder": "PBZ",
+  "modsPath": "ProjectPBZ\\PBZModLoader\\mods",
+  "gameVersion": "CL-304629_JKS-17496",
+  "engine": "UE5_7",
+  "pbzmodloader": "2.1.0"
+}
