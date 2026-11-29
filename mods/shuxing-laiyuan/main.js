@@ -32,6 +32,15 @@ const ROW_COLOR = [0.93, 0.91, 0.87];
 const DIM_COLOR = [0.66, 0.64, 0.60];
 const LINE_COLOR = [0.55, 0.50, 0.42, 0.30];
 const PANEL_BG = [0.02, 0.02, 0.02, 0.82];
+// 外观页嵌入面板：贴在 DetailText 下方，间距 = 标题到正文间距的一半。
+const EMBED_CHECK_MS = 300;
+const EMBED_GAP_RATIO = 0.5;
+const EMBED_MIN_GAP = 10;
+const EMBED_CORNER_RADIUS = 16;
+const EMBED_BG = [0.02, 0.02, 0.02, 0.86];
+const EMBED_PAD_X = 10;
+const EMBED_PAD_Y = 8;
+const DEBUG_KEY = "F8";
 
 const ITEMS = [
     { id: "Item_001", piece: "Item_Piece_001", name: "黑石", bonus: "攻击 / 破防" },
@@ -55,6 +64,44 @@ let barAttachAttempts = 0;
 let combatResourceLabel = null;
 let combatResourceHost = null;
 let combatResourceSlot = null;
+let embeddedRows = [];
+let embedWidget = null;
+let embedSlot = null;
+let embedHost = null;
+let embedHostName = "";
+let embedActive = false;
+let embedWidth = 0;
+let embedPosSig = "";
+let embedLineGap = 0;
+let embedLabelGap = 0;
+let embedBg = null;
+let embedLineTemplate = "";
+let debugOutline = null;
+let debugOutlineSig = "";
+let debugKey = null;
+let debugWasDown = false;
+let debugStyle = false;
+let lastDebugKeyAt = 0;
+let embedScheduled = null;
+let appearanceHook = null;
+let appearanceInstance = null;
+let appearanceKeyProto = null;
+let appearanceKeyOrig = null;
+let characterHostProto = null;
+let characterHostHooks = [];
+let characterHostDiscovery = null;
+let activeHostName = "";
+let appearanceClassProto = null;
+let appearanceClassHooks = [];
+let embedLineSlots = [];
+let debugInputHostName = "";
+let debugInputHost = null;
+let systembaseInputActive = false;
+let systembaseInputHost = null;
+let systembaseRefreshing = false;
+let actionBarTextTimer = null;
+let systembaseClassHooks = [];
+let systembaseClassProto = null;
 
 function log(message) {
     try {
@@ -80,16 +127,17 @@ function clearTimers() {
     timers.clear();
 }
 
-function makeKey(UE) {
+function makeKey(UE, name) {
+    const keyName = name || TOGGLE_KEY;
     try {
-        return new UE.Key(TOGGLE_KEY);
+        return new UE.Key(keyName);
     }
     catch (_) {
         // 尝试属性赋值
     }
     try {
         const k = new UE.Key();
-        k.KeyName = TOGGLE_KEY;
+        k.KeyName = keyName;
         return k;
     }
     catch (_) {
@@ -289,6 +337,60 @@ function makeText(UE, parent, content, size, color) {
     return t;
 }
 
+// 复制一个 PBZCommonLocText/TextBlock 的字体与颜色，用来保持官方样式。
+function makeStyledTextFrom(UE, parent, content, source) {
+    const t = UE.NewObject(UE.TextBlock.StaticClass(), parent);
+    let styled = false;
+    try {
+        if (source && source.Font) {
+            t.SetFont(source.Font);
+            styled = true;
+        }
+    }
+    catch (_) {
+        // ignore
+    }
+    try {
+        let color = null;
+        if (source) {
+            if (source.bUseCustomColor && source.SavedColorAndOpacity) {
+                color = source.SavedColorAndOpacity;
+            }
+            else if (source.ColorAndOpacity) {
+                color = source.ColorAndOpacity;
+            }
+        }
+        if (color) {
+            t.SetColorAndOpacity(color);
+            styled = true;
+        }
+    }
+    catch (_) {
+        // ignore
+    }
+    if (!styled) {
+        const font = fontFor(UE, 16);
+        if (font) {
+            try {
+                t.SetFont(font);
+            }
+            catch (_) {
+                // ignore
+            }
+        }
+        try {
+            t.SetColorAndOpacity(new UE.SlateColor(
+                new UE.LinearColor(DIM_COLOR[0], DIM_COLOR[1], DIM_COLOR[2], 1),
+                UE.ESlateColorStylingMode.UseColor_Specified));
+        }
+        catch (_) {
+            // ignore
+        }
+    }
+    t.SetText(UE.KismetTextLibrary.Conv_StringToText(content));
+    return t;
+}
+
 // 1px 内线（无外框表格的分隔线）。
 function makeLine(UE, parent) {
     const box = UE.NewObject(UE.SizeBox.StaticClass(), parent);
@@ -297,6 +399,79 @@ function makeLine(UE, parent) {
     b.SetBrushColor(new UE.LinearColor(LINE_COLOR[0], LINE_COLOR[1], LINE_COLOR[2], LINE_COLOR[3]));
     box.SetContent(b);
     return box;
+}
+
+// 复用官方分隔线的 brush（Image 或 Border），失败时退回 1px 纯色线。
+function makeStyledLine(UE, parent, template, height) {
+    const box = UE.NewObject(UE.SizeBox.StaticClass(), parent);
+    box.SetHeightOverride(Math.max(1, height || 1));
+    let content = null;
+    if (template) {
+        try {
+            if (template.Brush) {
+                const img = UE.NewObject(UE.Image.StaticClass(), box);
+                img.SetBrush(template.Brush);
+                content = img;
+            }
+            else if (typeof template.GetBrush === "function") {
+                const img = UE.NewObject(UE.Image.StaticClass(), box);
+                img.SetBrush(template.GetBrush());
+                content = img;
+            }
+            else if (template.Background) {
+                const b = UE.NewObject(UE.Border.StaticClass(), box);
+                b.SetBrush(template.Background);
+                content = b;
+            }
+        }
+        catch (_) {
+            content = null;
+        }
+    }
+    if (!content) {
+        const b = UE.NewObject(UE.Border.StaticClass(), box);
+        b.SetBrushColor(new UE.LinearColor(LINE_COLOR[0], LINE_COLOR[1], LINE_COLOR[2], LINE_COLOR[3]));
+        content = b;
+    }
+    box.SetContent(content);
+    return box;
+}
+
+// 矩形调试边框（只给定位到的控件用）。
+function makeRectOutline(UE, width, height, color) {
+    const frame = UE.NewObject(UE.SizeBox.StaticClass(), gameInstance);
+    frame.SetWidthOverride(Math.max(1, width));
+    frame.SetHeightOverride(Math.max(1, height));
+    const overlay = UE.NewObject(UE.Overlay.StaticClass(), frame);
+    frame.SetContent(overlay);
+    const add = (ha, va, w, h) => {
+        const box = UE.NewObject(UE.SizeBox.StaticClass(), overlay);
+        if (w > 0) {
+            box.SetWidthOverride(w);
+        }
+        if (h > 0) {
+            box.SetHeightOverride(h);
+        }
+        const b = UE.NewObject(UE.Border.StaticClass(), box);
+        b.SetBrushColor(new UE.LinearColor(color[0], color[1], color[2], 1));
+        box.SetContent(b);
+        const slot = overlay.AddChildToOverlay(box);
+        if (slot) {
+            try {
+                slot.SetHorizontalAlignment(ha);
+                slot.SetVerticalAlignment(va);
+                slot.SetPadding(new UE.Margin(0, 0, 0, 0));
+            }
+            catch (_) {
+                // ignore
+            }
+        }
+    };
+    add(0, 1, 0, 2); // 上
+    add(0, 3, 0, 2); // 下
+    add(1, 0, 2, 0); // 左
+    add(3, 0, 2, 0); // 右
+    return frame;
 }
 
 function designBounds(UE) {
@@ -985,17 +1160,22 @@ function attrText(value, name) {
     return name + " " + Math.round(value);
 }
 
-function setRowText(index, content) {
-    if (index < 0 || index >= rows.length || !rows[index]) {
+function setRowTextIn(rowList, index, content) {
+    if (!rowList || index < 0 || index >= rowList.length || !rowList[index]) {
         return;
     }
     try {
         const UE = require("ue");
-        rows[index].SetText(UE.KismetTextLibrary.Conv_StringToText(content));
+        rowList[index].SetText(UE.KismetTextLibrary.Conv_StringToText(content));
     }
     catch (_) {
         // 忽略
     }
+}
+
+function setRowText(index, content) {
+    setRowTextIn(rows, index, content);
+    setRowTextIn(embeddedRows, index, content);
 }
 
 function refresh() {
@@ -1040,7 +1220,7 @@ function makeIcon(UE, parent, itemID) {
 }
 
 // 一个物品条目：图标 + 两行（数量/碎片，加成）。
-function addItemBlock(UE, box, textIndex) {
+function addItemBlock(UE, box, textIndex, rowList) {
     const row = UE.NewObject(UE.HorizontalBox.StaticClass(), box);
     const iconBox = UE.NewObject(UE.SizeBox.StaticClass(), row);
     iconBox.SetWidthOverride(ICON_SIZE);
@@ -1055,23 +1235,211 @@ function addItemBlock(UE, box, textIndex) {
     const bonus = makeText(UE, texts, "", 14, DIM_COLOR);
     texts.AddChildToVerticalBox(bonus).SetPadding(new UE.Margin(0, 0, 0, 1));
     box.AddChildToVerticalBox(row).SetPadding(new UE.Margin(0, 2, 0, 2));
-    rows[textIndex * 2 + 1] = head;
-    rows[textIndex * 2 + 2] = bonus;
+    rowList[textIndex * 2 + 1] = head;
+    rowList[textIndex * 2 + 2] = bonus;
 }
 
-function createPanel() {
-    const UE = require("ue");
-    const pc = UE.GameplayStatics.GetPlayerController(gameInstance, 0);
+// 圆角底色：用 SlateBrush 的 RoundedBox，失败时退回普通底色。
+function applyRoundedBackground(UE, border, rgba) {
+    try {
+        const brush = new UE.SlateBrush();
+        brush.DrawAs = 4; // ESlateBrushDrawType.RoundedBox
+        const tint = new UE.SlateColor();
+        tint.SpecifiedColor = new UE.LinearColor(rgba[0], rgba[1], rgba[2], rgba[3]);
+        brush.TintColor = tint;
+        const outline = new UE.SlateBrushOutlineSettings();
+        let radii = null;
+        try {
+            radii = new UE.Vector4();
+            radii.X = EMBED_CORNER_RADIUS;
+            radii.Y = EMBED_CORNER_RADIUS;
+            radii.Z = EMBED_CORNER_RADIUS;
+            radii.W = EMBED_CORNER_RADIUS;
+        }
+        catch (_) {
+            radii = null;
+        }
+        if (radii) {
+            outline.CornerRadii = radii;
+        }
+        // 0 = FixedRadius，避免按半高比例算圆角；1 = HalfHeightRadius（忽略 CornerRadii）。
+        try {
+            outline.RoundingType = UE.ESlateBrushRoundingType.FixedRadius;
+        }
+        catch (_) {
+            outline.RoundingType = 0;
+        }
+        brush.OutlineSettings = outline;
+        border.SetBrush(brush);
+        try {
+            const readBack = border.Background;
+            log("rounded brush drawAs=" + readBack.DrawAs
+                + " roundingType=" + readBack.OutlineSettings.RoundingType
+                + " radius=" + readBack.OutlineSettings.CornerRadii.X);
+        }
+        catch (_) {
+            // ignore
+        }
+        return;
+    }
+    catch (_) {
+        // 退回普通底色
+    }
+    try {
+        border.SetBrushColor(new UE.LinearColor(rgba[0], rgba[1], rgba[2], rgba[3]));
+    }
+    catch (_) {
+        // 忽略
+    }
+}
 
+// 构建面板内容（不含挂载）。返回 SizeBox 与可刷新的文本行。
+function buildPanelWidget(UE, titleText, width, options) {
+    const opts = options || {};
     const sizeBox = UE.NewObject(UE.SizeBox.StaticClass(), gameInstance);
-    sizeBox.SetWidthOverride(PANEL_WIDTH);
+    sizeBox.SetWidthOverride(width);
     const border = UE.NewObject(UE.Border.StaticClass(), sizeBox);
-    border.SetBrushColor(new UE.LinearColor(PANEL_BG[0], PANEL_BG[1], PANEL_BG[2], PANEL_BG[3]));
+    if (opts.rounded) {
+        applyRoundedBackground(UE, border, EMBED_BG);
+    }
+    else {
+        border.SetBrushColor(new UE.LinearColor(PANEL_BG[0], PANEL_BG[1], PANEL_BG[2], PANEL_BG[3]));
+    }
     border.SetPadding(new UE.Margin(16, 12, 16, 12));
     sizeBox.SetContent(border);
     const box = UE.NewObject(UE.VerticalBox.StaticClass(), border);
     border.SetContent(box);
 
+    const title = makeText(UE, border, titleText, 19, ROW_COLOR);
+    box.AddChildToVerticalBox(title).SetPadding(new UE.Margin(2, 0, 2, 6));
+    box.AddChildToVerticalBox(makeLine(UE, box)).SetPadding(new UE.Margin(0, 0, 0, 6));
+
+    // 1) 角色实时属性（优先级最高）
+    const attrHeader = makeText(UE, border, "当前属性", 13, DIM_COLOR);
+    box.AddChildToVerticalBox(attrHeader).SetPadding(new UE.Margin(2, 0, 2, 2));
+    const localRows = [null, null, null, null, null];
+    localRows[0] = makeText(UE, border, "", 17, ROW_COLOR);
+    box.AddChildToVerticalBox(localRows[0]).SetPadding(new UE.Margin(2, 0, 2, 6));
+    box.AddChildToVerticalBox(makeLine(UE, box)).SetPadding(new UE.Margin(0, 0, 0, 4));
+
+    // 2) 黑石 / 杀气琥珀（碎片与加成并入各自条目）
+    addItemBlock(UE, box, 0, localRows);
+    box.AddChildToVerticalBox(makeLine(UE, box)).SetPadding(new UE.Margin(0, 4, 0, 4));
+    addItemBlock(UE, box, 1, localRows);
+    return { sizeBox, rows: localRows };
+}
+
+// 外观页嵌入面板：无底色，标题样式照抄 "外观" 节点；横线上下间距用 lineGap。
+function buildEmbeddedPanel(UE, width, titleSource, lineGap, lineTemplate, lineHeight, labelGap) {
+    const sizeBox = UE.NewObject(UE.SizeBox.StaticClass(), gameInstance);
+    sizeBox.SetWidthOverride(width);
+    const overlay = UE.NewObject(UE.Overlay.StaticClass(), sizeBox);
+    sizeBox.SetContent(overlay);
+
+    // 调试底色：默认隐藏，F8 打开。
+    const bg = UE.NewObject(UE.Border.StaticClass(), overlay);
+    applyRoundedBackground(UE, bg, EMBED_BG);
+    try {
+        bg.SetVisibility(debugStyle ? 4 : 1);
+    }
+    catch (_) {
+        // ignore
+    }
+    const bgSlot = overlay.AddChildToOverlay(bg);
+    if (bgSlot) {
+        try {
+            bgSlot.SetHorizontalAlignment(0);
+            bgSlot.SetVerticalAlignment(0);
+            bgSlot.SetPadding(new UE.Margin(0, 0, 0, 0));
+            bgSlot.SetZOrder(0);
+        }
+        catch (_) {
+            // ignore
+        }
+    }
+
+    const box = UE.NewObject(UE.VerticalBox.StaticClass(), overlay);
+    const contentSlot = overlay.AddChildToOverlay(box);
+    if (contentSlot) {
+        try {
+            contentSlot.SetHorizontalAlignment(0);
+            contentSlot.SetVerticalAlignment(1);
+            contentSlot.SetPadding(new UE.Margin(EMBED_PAD_X, EMBED_PAD_Y, EMBED_PAD_X, EMBED_PAD_Y));
+            contentSlot.SetZOrder(1);
+        }
+        catch (_) {
+            // ignore
+        }
+    }
+
+    // 标题 "属性"，字体/颜色取 "外观" 节点。
+    const header = makeStyledTextFrom(UE, box, "属性", titleSource);
+    let headerWidget = header;
+    try {
+        const headerButton = UE.NewObject(UE.Button.StaticClass(), box);
+        if (headerButton) {
+            headerButton.SetBackgroundColor(new UE.LinearColor(0, 0, 0, 0));
+            const contentSlot = headerButton.SetContent(header);
+            if (contentSlot) {
+                try {
+                    // 内容槽左对齐，Button 本身仍占满整行，点击区域更大。
+                    contentSlot.SetHorizontalAlignment(1);
+                    contentSlot.SetPadding(new UE.Margin(0, 0, 0, 0));
+                }
+                catch (_) {
+                    // ignore
+                }
+            }
+            headerWidget = headerButton;
+            try {
+                headerButton.OnClicked.Add(() => {
+                    debugStyle = !debugStyle;
+                    applyDebugStyle();
+                    log("debug style " + (debugStyle ? "on" : "off") + " (header click)");
+                });
+                log("appearance header toggle: bound");
+            }
+            catch (error) {
+                log("appearance header toggle bind failed: " + error);
+            }
+        }
+    }
+    catch (_) {
+        headerWidget = header;
+    }
+    const headerSlot = box.AddChildToVerticalBox(headerWidget);
+    headerSlot.SetPadding(new UE.Margin(0, 0, 0, 0));
+
+    const localRows = [null, null, null, null, null];
+    const lineSlots = [];
+    const addLine = (topGap, bottomGap) => {
+        const slot = box.AddChildToVerticalBox(
+            makeStyledLine(UE, box, lineTemplate, lineHeight));
+        try {
+            slot.SetPadding(new UE.Margin(0, topGap, 0, bottomGap));
+        }
+        catch (_) {
+            // ignore
+        }
+        lineSlots.push(slot);
+    };
+
+    addLine(labelGap, lineGap);
+    const attrHeader = makeText(UE, box, "当前属性", 13, DIM_COLOR);
+    box.AddChildToVerticalBox(attrHeader).SetPadding(new UE.Margin(0, 0, 0, 2));
+    localRows[0] = makeText(UE, box, "", 17, ROW_COLOR);
+    box.AddChildToVerticalBox(localRows[0]).SetPadding(new UE.Margin(0, 0, 0, 2));
+    addLine(lineGap, lineGap);
+    addItemBlock(UE, box, 0, localRows);
+    addLine(lineGap, lineGap);
+    addItemBlock(UE, box, 1, localRows);
+
+    return { sizeBox, rows: localRows, bg, lineSlots };
+}
+
+function createPanel() {
+    const UE = require("ue");
+    const pc = UE.GameplayStatics.GetPlayerController(gameInstance, 0);
     let hud = null;
     try {
         hud = UE.PBZHUDLayout.GetHUDLayout(pc || gameInstance);
@@ -1083,22 +1451,9 @@ function createPanel() {
     hudFont = scan.font;
     hudFontObject = loadGameFont(UE);
 
-    const title = makeText(UE, border, "属性来源（F7 隐藏）", 19, ROW_COLOR);
-    box.AddChildToVerticalBox(title).SetPadding(new UE.Margin(2, 0, 2, 6));
-    box.AddChildToVerticalBox(makeLine(UE, box)).SetPadding(new UE.Margin(0, 0, 0, 6));
-
-    // 1) 角色实时属性（优先级最高）
-    const attrHeader = makeText(UE, border, "当前属性", 13, DIM_COLOR);
-    box.AddChildToVerticalBox(attrHeader).SetPadding(new UE.Margin(2, 0, 2, 2));
-    rows = [null, null, null, null, null];
-    rows[0] = makeText(UE, border, "", 17, ROW_COLOR);
-    box.AddChildToVerticalBox(rows[0]).SetPadding(new UE.Margin(2, 0, 2, 6));
-    box.AddChildToVerticalBox(makeLine(UE, box)).SetPadding(new UE.Margin(0, 0, 0, 4));
-
-    // 2) 黑石 / 杀气琥珀（碎片与加成并入各自条目）
-    addItemBlock(UE, box, 0);
-    box.AddChildToVerticalBox(makeLine(UE, box)).SetPadding(new UE.Margin(0, 4, 0, 4));
-    addItemBlock(UE, box, 1);
+    const built = buildPanelWidget(UE, "属性来源（F7 隐藏）", PANEL_WIDTH);
+    const sizeBox = built.sizeBox;
+    rows = built.rows;
 
     if (scan.rootOverlay) {
         const slot = scan.rootOverlay.AddChildToOverlay(sizeBox);
@@ -1168,6 +1523,1927 @@ function createPanel() {
     refresh();
 }
 
+// ---- 外观页嵌入面板 -----------------------------------------------------
+// 在 角色 > 外观 页里，把面板贴到 DetailText 下方，跟随文本尺寸自动布局。
+
+function safeParentOf(item) {
+    try {
+        return item.GetParent();
+    }
+    catch (_) {
+        return null;
+    }
+}
+
+function safeFullNameOf(item) {
+    try {
+        return item.GetFullName();
+    }
+    catch (_) {
+        return widgetName(item);
+    }
+}
+
+function canHostOverlay(item) {
+    return !!item && typeof item.AddChildToOverlay === "function";
+}
+
+function chainVisible(item) {
+    let current = item;
+    for (let i = 0; i < 12 && current; i++) {
+        let vis = null;
+        try {
+            vis = Number(current.GetVisibility());
+        }
+        catch (_) {
+            return false;
+        }
+        if (vis === 1 || vis === 2) {
+            return false;
+        }
+        current = safeParentOf(current);
+    }
+    return true;
+}
+
+function geometryRectOf(item) {
+    if (!item) {
+        return null;
+    }
+    const UE = require("ue");
+    const fns = ["GetCachedGeometry", "GetTickSpaceGeometry", "GetPaintSpaceGeometry"];
+    for (const fn of fns) {
+        try {
+            if (typeof item[fn] !== "function") {
+                continue;
+            }
+            const geometry = item[fn]();
+            if (!geometry) {
+                continue;
+            }
+            const topLeft = UE.SlateBlueprintLibrary.LocalToAbsolute(
+                geometry, new UE.Vector2D(0, 0));
+            const absoluteSize = UE.SlateBlueprintLibrary.GetAbsoluteSize(geometry);
+            const localSize = UE.SlateBlueprintLibrary.GetLocalSize(geometry);
+            const w = Number(absoluteSize && absoluteSize.X);
+            const h = Number(absoluteSize && absoluteSize.Y);
+            if (isFinite(w) && isFinite(h) && w > 0 && h > 0) {
+                return {
+                    x: Number(topLeft.X),
+                    y: Number(topLeft.Y),
+                    w,
+                    h,
+                    localW: Number(localSize && localSize.X),
+                    localH: Number(localSize && localSize.Y),
+                };
+            }
+        }
+        catch (_) {
+            // 尝试下一个
+        }
+    }
+    return null;
+}
+
+function findNamedIn(root, name, limit) {
+    let found = null;
+    walkWidgets(root, (item) => {
+        try {
+            if (item.GetName() === name) {
+                found = item;
+                return false;
+            }
+        }
+        catch (_) {
+            // ignore
+        }
+        return true;
+    }, limit || 2000);
+    return found;
+}
+
+function describeAppearanceWidget(UE, widget) {
+    if (!widget) {
+        return null;
+    }
+    let description = null;
+    try {
+        description = widget.W_UnifiedTextDescription || null;
+    }
+    catch (_) {
+        description = null;
+    }
+    if (!description) {
+        description = findNamedIn(widget, "W_UnifiedTextDescription");
+    }
+    if (!description) {
+        return null;
+    }
+    let detail = null;
+    try {
+        detail = description.DetailText || null;
+    }
+    catch (_) {
+        detail = null;
+    }
+    if (!detail) {
+        detail = findNamedIn(description, "DetailText");
+    }
+    if (!detail) {
+        return null;
+    }
+    return { appearance: widget, description, detail };
+}
+
+function findActiveAppearance(UE, pc) {
+    const cls = UE.Class.Load(
+        "/Game/PBZContent/UI/UINew/System/Character/W_Appearance_V2.W_Appearance_V2_C");
+    if (!cls) {
+        return null;
+    }
+    const puerts = require("puerts");
+    const ref = puerts.$ref(null);
+    UE.WidgetBlueprintLibrary.GetAllWidgetsOfClass(pc, ref, cls, false);
+    const arr = puerts.$unref(ref);
+    if (!arr || typeof arr.Num !== "function" || arr.Num() === 0) {
+        return null;
+    }
+    let best = null;
+    let bestArea = 0;
+    for (let i = 0; i < arr.Num(); i++) {
+        const item = arr.Get(i);
+        if (!item) {
+            continue;
+        }
+        let size = null;
+        try {
+            const s = item.GetDesiredSize();
+            size = { x: Number(s.X), y: Number(s.Y) };
+        }
+        catch (_) {
+            size = null;
+        }
+        if (!size || !(size.x > 0) || !(size.y > 0) || !chainVisible(item)) {
+            continue;
+        }
+        const area = size.x * size.y;
+        if (area > bestArea) {
+            bestArea = area;
+            best = item;
+        }
+    }
+    if (!best) {
+        return null;
+    }
+    return describeAppearanceWidget(UE, best);
+}
+
+function ancestorOverlaysOf(item, stopAt) {
+    const out = [];
+    let current = safeParentOf(item);
+    for (let i = 0; i < 20 && current; i++) {
+        if (canHostOverlay(current)) {
+            const rect = geometryRectOf(current);
+            if (rect) {
+                out.push({ widget: current, rect });
+            }
+        }
+        if (current === stopAt) {
+            break;
+        }
+        current = safeParentOf(current);
+    }
+    return out;
+}
+
+function pickOverlayFor(overlays, rect) {
+    let best = null;
+    let bestArea = Infinity;
+    for (const item of overlays) {
+        const r = item.rect;
+        const contains = rect.x >= r.x - 1 && rect.y >= r.y - 1
+            && rect.x + rect.w <= r.x + r.w + 1 && rect.y + rect.h <= r.y + r.h + 1;
+        if (!contains) {
+            continue;
+        }
+        const area = r.w * r.h;
+        if (area < bestArea) {
+            bestArea = area;
+            best = item;
+        }
+    }
+    return best;
+}
+
+// 找标题和正文之间的官方细分隔线控件，拿它的 brush 给属性表复用。
+function findSeparatorLineTemplate(description, titleRect, detailRect) {
+    if (!description || !titleRect || !detailRect) {
+        return null;
+    }
+    const titleBottom = titleRect.y + titleRect.h;
+    let best = null;
+    let bestWidth = 0;
+    walkWidgets(description, (item) => {
+        const cls = widgetClassName(item);
+        if (cls.indexOf("Image") < 0 && cls.indexOf("Border") < 0) {
+            return true;
+        }
+        let size = null;
+        try {
+            const s = item.GetDesiredSize();
+            size = { x: Number(s.X), y: Number(s.Y) };
+        }
+        catch (_) {
+            size = null;
+        }
+        if (!size || size.x < 100 || size.y > 8) {
+            return true;
+        }
+        const rect = geometryRectOf(item);
+        if (!rect) {
+            return true;
+        }
+        if (rect.y < titleBottom - 6 || rect.y > detailRect.y + 6) {
+            return true;
+        }
+        if (rect.x + rect.w < detailRect.x || rect.x > detailRect.x + detailRect.w) {
+            return true;
+        }
+        if (rect.w > bestWidth) {
+            bestWidth = rect.w;
+            best = { widget: item, rect, cls };
+        }
+        return true;
+    }, 1500);
+    return best;
+}
+
+function embedWidgetAlive() {
+    if (!embedWidget) {
+        return false;
+    }
+    try {
+        embedWidget.GetVisibility();
+        return true;
+    }
+    catch (_) {
+        return false;
+    }
+}
+
+function debugOutlineAlive() {
+    if (!debugOutline) {
+        return false;
+    }
+    try {
+        debugOutline.GetVisibility();
+        return true;
+    }
+    catch (_) {
+        return false;
+    }
+}
+
+function removeDebugOutline() {
+    if (debugOutline) {
+        try {
+            if (typeof debugOutline.RemoveFromParent === "function") {
+                debugOutline.RemoveFromParent();
+            }
+        }
+        catch (_) {
+            // ignore
+        }
+    }
+    debugOutline = null;
+    debugOutlineSig = "";
+}
+
+// 在 canvas 上给找到的官方线条控件画调试边框，跟随 debugStyle 显隐。
+function ensureDebugOutline(UE, canvas, canvasName, template, cr, sx, sy) {
+    if (!template) {
+        removeDebugOutline();
+        return;
+    }
+    const localX = (template.rect.x - cr.x) / (sx || 1);
+    const localY = (template.rect.y - cr.y) / (sy || 1);
+    const width = template.rect.w / (sx || 1);
+    const height = template.rect.h / (sy || 1);
+    const sig = canvasName + "@" + localX.toFixed(1) + "," + localY.toFixed(1)
+        + "," + width.toFixed(1) + "x" + height.toFixed(1);
+    if (!debugOutlineAlive() || sig !== debugOutlineSig) {
+        removeDebugOutline();
+        const outline = makeRectOutline(UE, width, height, [1.0, 1.0, 0.0]);
+        const slot = canvas.AddChildToOverlay(outline);
+        if (!slot) {
+            return;
+        }
+        try {
+            slot.SetHorizontalAlignment(1);
+            slot.SetVerticalAlignment(1);
+            slot.SetPadding(new UE.Margin(0, 0, 0, 0));
+            slot.SetZOrder(2600);
+        }
+        catch (_) {
+            // ignore
+        }
+        try {
+            outline.SetRenderTranslation(new UE.Vector2D(localX, localY));
+        }
+        catch (_) {
+            // ignore
+        }
+        debugOutline = outline;
+        debugOutlineSig = sig;
+        log("debug outline line=" + describeWidget(template.widget)
+            + " local=" + localX.toFixed(1) + "," + localY.toFixed(1)
+            + " size=" + width.toFixed(1) + "x" + height.toFixed(1));
+    }
+    try {
+        debugOutline.SetVisibility(debugStyle ? 4 : 1);
+    }
+    catch (_) {
+        // ignore
+    }
+}
+
+function removeEmbeddedWidget() {
+    if (embedWidget) {
+        try {
+            if (embedHost && typeof embedHost.RemoveChild === "function") {
+                embedHost.RemoveChild(embedWidget);
+            }
+        }
+        catch (_) {
+            // ignore
+        }
+        try {
+            if (typeof embedWidget.RemoveFromParent === "function") {
+                embedWidget.RemoveFromParent();
+            }
+        }
+        catch (_) {
+            // ignore
+        }
+    }
+    embedWidget = null;
+    embedSlot = null;
+    embedHost = null;
+    embedHostName = "";
+    embeddedRows = [];
+    embedLineSlots = [];
+    embedWidth = 0;
+    embedPosSig = "";
+    embedLineGap = 0;
+    embedLabelGap = 0;
+    embedBg = null;
+    embedLineTemplate = "";
+}
+
+function ensureEmbeddedPanel(appearanceOverride) {
+    try {
+        const UE = require("ue");
+        const pc = UE.GameplayStatics.GetPlayerController(gameInstance, 0);
+        if (!pc && !appearanceOverride) {
+            return;
+        }
+        const found = appearanceOverride
+            ? describeAppearanceWidget(UE, appearanceOverride)
+            : findActiveAppearance(UE, pc);
+        if (!found) {
+            if (embedActive) {
+                log("embed: no appearance found");
+            }
+            removeEmbeddedWidget();
+            removeDebugOutline();
+            embedActive = false;
+            return;
+        }
+        let appearanceSize = null;
+        try {
+            const s = found.appearance.GetDesiredSize();
+            appearanceSize = { x: Number(s.X), y: Number(s.Y) };
+        }
+        catch (_) {
+            appearanceSize = null;
+        }
+        if (!appearanceSize || !(appearanceSize.x > 0) || !(appearanceSize.y > 0)) {
+            if (embedActive) {
+                log("embed: appearance size 0");
+            }
+            removeEmbeddedWidget();
+            removeDebugOutline();
+            embedActive = false;
+            return;
+        }
+        if (!chainVisible(found.appearance)) {
+            if (embedActive) {
+                log("embed: appearance hidden");
+            }
+            removeEmbeddedWidget();
+            removeDebugOutline();
+            embedActive = false;
+            return;
+        }
+        const detailRect = geometryRectOf(found.detail);
+        if (!detailRect) {
+            return;
+        }
+        let titleRect = null;
+        try {
+            titleRect = geometryRectOf(found.description.ItemNameText);
+        }
+        catch (_) {
+            titleRect = null;
+        }
+        let gap = 0;
+        if (titleRect) {
+            gap = detailRect.y - (titleRect.y + titleRect.h);
+        }
+        const margin = Math.max(EMBED_MIN_GAP, gap * EMBED_GAP_RATIO);
+        const targetAbsY = detailRect.y + detailRect.h + margin;
+
+        const overlays = ancestorOverlaysOf(found.description, found.appearance);
+        const canvasEntry = pickOverlayFor(overlays, detailRect);
+        if (!canvasEntry) {
+            log("embed: no containing overlay");
+            return;
+        }
+        const canvas = canvasEntry.widget;
+        const cr = canvasEntry.rect;
+        const sx = cr.localW > 0 ? cr.w / cr.localW : 1;
+        const sy = cr.localH > 0 ? cr.h / cr.localH : 1;
+        const localX = (detailRect.x - cr.x) / (sx || 1);
+        const localY = (targetAbsY - cr.y) / (sy || 1);
+        const width = detailRect.w / (sx || 1);
+        if (!isFinite(localX) || !isFinite(localY) || !(width > 0)) {
+            return;
+        }
+        const lineGap = Math.max(EMBED_MIN_GAP, gap * EMBED_GAP_RATIO) / (sy || 1);
+        // "属性" 到第一根线的距离 = "外观" 到服装名称的距离。
+        let labelGap = 6;
+        try {
+            const typeRect = geometryRectOf(found.description.ItemTypeText);
+            if (typeRect && titleRect) {
+                const labelGapAbs = titleRect.y - (typeRect.y + typeRect.h);
+                if (isFinite(labelGapAbs) && labelGapAbs > 0) {
+                    labelGap = labelGapAbs / (sy || 1);
+                }
+            }
+        }
+        catch (_) {
+            // ignore
+        }
+        const panelWidth = width + EMBED_PAD_X * 2;
+        const panelLocalX = localX - EMBED_PAD_X;
+        const panelLocalY = localY - EMBED_PAD_Y;
+        const template = findSeparatorLineTemplate(found.description, titleRect, detailRect);
+        const templateName = template ? safeFullNameOf(template.widget) : "";
+        const lineHeight = template ? Math.max(1, template.rect.h / (sy || 1)) : 1;
+
+        if (!hudFontObject) {
+            try {
+                hudFontObject = loadGameFont(UE);
+            }
+            catch (_) {
+                // ignore
+            }
+        }
+        if (!hudFont) {
+            try {
+                const hud = UE.PBZHUDLayout.GetHUDLayout(pc || gameInstance);
+                hudFont = scanHud(hud).font;
+            }
+            catch (_) {
+                // ignore
+            }
+        }
+
+        const canvasName = safeFullNameOf(canvas);
+        ensureDebugOutline(UE, canvas, canvasName, template, cr, sx, sy);
+        const needRebuild = !embedWidgetAlive() || embedHostName !== canvasName
+            || templateName !== embedLineTemplate;
+        if (needRebuild) {
+            removeEmbeddedWidget();
+            let titleSource = null;
+            try {
+                titleSource = found.description.ItemTypeText || null;
+            }
+            catch (_) {
+                titleSource = null;
+            }
+            const built = buildEmbeddedPanel(UE, panelWidth, titleSource, lineGap,
+                template ? template.widget : null, lineHeight, labelGap);
+            embedWidget = built.sizeBox;
+            embeddedRows = built.rows;
+            embedLineSlots = built.lineSlots;
+            embedBg = built.bg;
+            embedHost = canvas;
+            embedHostName = canvasName;
+            embedSlot = canvas.AddChildToOverlay(embedWidget);
+            if (!embedSlot) {
+                log("embed: slot=null");
+                removeEmbeddedWidget();
+                return;
+            }
+            try {
+                // 1 = Left/Top，0 会被当成 Fill 拉满画布。
+                embedSlot.SetHorizontalAlignment(1);
+                embedSlot.SetVerticalAlignment(1);
+                embedSlot.SetPadding(new UE.Margin(0, 0, 0, 0));
+                embedSlot.SetZOrder(2500);
+            }
+            catch (_) {
+                // ignore
+            }
+            embedWidth = panelWidth;
+            embedLineGap = lineGap;
+            embedLabelGap = labelGap;
+            embedLineTemplate = templateName;
+            embedPosSig = "";
+            refresh();
+            log("embed: built host=" + describeWidget(canvas)
+                + " width=" + panelWidth.toFixed(1) + " lineGap=" + lineGap.toFixed(1)
+                + " labelGap=" + labelGap.toFixed(1)
+                + " margin=" + margin.toFixed(1)
+                + " lineTemplate=" + (template
+                    ? template.cls + ":" + widgetName(template.widget)
+                        + " h=" + lineHeight.toFixed(1)
+                    : "none"));
+        }
+        if (Math.abs(lineGap - embedLineGap) > 0.5
+            || Math.abs(labelGap - embedLabelGap) > 0.5) {
+            try {
+                if (embedLineSlots.length > 0) {
+                    embedLineSlots[0].SetPadding(new UE.Margin(0, labelGap, 0, lineGap));
+                    for (let i = 1; i < embedLineSlots.length; i++) {
+                        embedLineSlots[i].SetPadding(new UE.Margin(0, lineGap, 0, lineGap));
+                    }
+                }
+                embedLineGap = lineGap;
+                embedLabelGap = labelGap;
+            }
+            catch (_) {
+                // ignore
+            }
+        }
+        if (Math.abs(panelWidth - embedWidth) > 0.5) {
+            try {
+                embedWidget.SetWidthOverride(panelWidth);
+                embedWidth = panelWidth;
+            }
+            catch (_) {
+                // ignore
+            }
+        }
+        const sig = panelLocalX.toFixed(1) + "," + panelLocalY.toFixed(1);
+        if (sig !== embedPosSig) {
+            try {
+                embedWidget.SetRenderTranslation(new UE.Vector2D(panelLocalX, panelLocalY));
+            }
+            catch (_) {
+                // ignore
+            }
+            embedPosSig = sig;
+        }
+        try {
+            embedWidget.SetVisibility(0);
+        }
+        catch (_) {
+            // ignore
+        }
+        embedActive = true;
+    }
+    catch (error) {
+        log("embed failed: " + error);
+    }
+}
+
+function handleAppearanceKey(event) {
+    try {
+        const UE = require("ue");
+        const key = UE.KismetInputLibrary.GetKey(event).KeyName.toString();
+        if (key === DEBUG_KEY) {
+            const now = Date.now();
+            // 同一帧里可能有多个控件都收到 F8，去重成一次切换。
+            if (now - lastDebugKeyAt < 250) {
+                return true;
+            }
+            lastDebugKeyAt = now;
+            debugStyle = !debugStyle;
+            applyDebugStyle();
+            log("debug style " + (debugStyle ? "on" : "off") + " (hook)");
+            return true;
+        }
+    }
+    catch (error) {
+        log("key hook failed: " + error);
+    }
+    return false;
+}
+
+function onDebugInput() {
+    debugStyle = !debugStyle;
+    applyDebugStyle();
+    log("debug style " + (debugStyle ? "on" : "off") + " (input bar)");
+}
+
+// 用游戏自己的输入条加一个“O 调试”的可见条目 + 回调。
+function ensureDebugInputEntry(host) {
+    if (!host || typeof host.BroadcastInputWidget !== "function") {
+        log("input bar: BroadcastInputWidget missing");
+        return;
+    }
+    const hostName = safeFullNameOf(host);
+    if (debugInputHostName === hostName) {
+        return;
+    }
+    try {
+        const UE = require("ue");
+        const text = UE.KismetTextLibrary.Conv_StringToText("调试");
+        host.BroadcastInputWidget(true, text, "OpenDebugInStartMenu", 77, onDebugInput);
+        debugInputHostName = hostName;
+        debugInputHost = host;
+        log("input bar: debug entry added");
+    }
+    catch (error) {
+        log("input bar: add failed: " + error);
+    }
+}
+
+function removeDebugInputEntry(host) {
+    const target = host || debugInputHost;
+    if (!target || !debugInputHostName) {
+        return;
+    }
+    try {
+        const UE = require("ue");
+        const text = UE.KismetTextLibrary.Conv_StringToText("调试");
+        target.BroadcastInputWidget(false, text, "OpenDebugInStartMenu", 77, onDebugInput);
+        log("input bar: debug entry removed");
+    }
+    catch (error) {
+        log("input bar: remove failed: " + error);
+    }
+    debugInputHostName = "";
+    debugInputHost = null;
+}
+
+function makeInputDelegate(callback) {
+    try {
+        const UE = require("ue");
+        if (UE.$Delegate) {
+            const delegate = new UE.$Delegate();
+            if (delegate && typeof delegate.Bind === "function") {
+                delegate.Bind(callback);
+                return delegate;
+            }
+        }
+    }
+    catch (_) {
+        // 退回直接传函数
+    }
+    return callback;
+}
+
+function findSystembase() {
+    try {
+        const UE = require("ue");
+        const pc = UE.GameplayStatics.GetPlayerController(gameInstance, 0);
+        const cls = UE.Class.Load(
+            "/Game/PBZContent/UI/UINew/System/W_Systembase.W_Systembase_C");
+        if (!pc || !cls) {
+            return null;
+        }
+        const puerts = require("puerts");
+        const ref = puerts.$ref(null);
+        UE.WidgetBlueprintLibrary.GetAllWidgetsOfClass(pc, ref, cls, false);
+        const arr = puerts.$unref(ref);
+        const count = arr && typeof arr.Num === "function" ? Number(arr.Num()) : 0;
+        let fallback = null;
+        let characterFallback = null;
+        for (let i = 0; i < count; i++) {
+            const base = arr.Get(i);
+            if (!base) {
+                continue;
+            }
+            if (!fallback) {
+                fallback = base;
+            }
+            const bar = findActionBarIn(base);
+            let barSize = 0;
+            if (bar) {
+                try {
+                    const s = bar.GetDesiredSize();
+                    barSize = Number(s.X) * Number(s.Y);
+                }
+                catch (_) {
+                    barSize = 0;
+                }
+            }
+            let sizeText = "?";
+            try {
+                const s = base.GetDesiredSize();
+                sizeText = Number(s.X) + "x" + Number(s.Y);
+            }
+            catch (_) {
+                // ignore
+            }
+            log("systembase candidate[" + i + "] " + widgetName(base)
+                + " size=" + sizeText + " bar=" + (bar ? "yes" : "no")
+                + " barSize=" + barSize);
+            if (bar && barSize > 0) {
+                return base;
+            }
+            let character = null;
+            try {
+                character = base.WB_CharacterV5 || null;
+            }
+            catch (_) {
+                character = null;
+            }
+            if (character && chainVisible(character)) {
+                characterFallback = base;
+            }
+        }
+        return characterFallback || fallback;
+    }
+    catch (error) {
+        log("systembase find failed: " + error);
+        return null;
+    }
+}
+
+function findActionBarIn(root) {
+    let found = null;
+    try {
+        walkWidgets(root, (item) => {
+            if (widgetClassName(item).indexOf("PBZActionBar") >= 0) {
+                found = item;
+                return false;
+            }
+            return true;
+        }, 1400);
+    }
+    catch (_) {
+        found = null;
+    }
+    return found;
+}
+
+function ensureSystembaseInput() {
+    const base = findSystembase();
+    if (!base) {
+        log("systembase input: no systembase");
+        return;
+    }
+    hookSystembaseClass(base);
+    if (systembaseInputActive && systembaseInputHost) {
+        let oldName = "";
+        let newName = "";
+        try {
+            oldName = safeFullNameOf(systembaseInputHost);
+            newName = safeFullNameOf(base);
+        }
+        catch (_) {
+            oldName = "";
+            newName = "";
+        }
+        if (oldName && oldName === newName) {
+            scheduleActionBarText(base);
+            return;
+        }
+        // 系统菜单被销毁重建，旧条目已不存在。
+        systembaseInputActive = false;
+        systembaseInputHost = null;
+    }
+    try {
+        const UE = require("ue");
+        const text = UE.KismetTextLibrary.Conv_StringToText("调试");
+        base.ChangeInputAndRegisterKey(true, text, "OpenDebugInStartMenu", 2,
+            makeInputDelegate(onDebugInput));
+        systembaseInputActive = true;
+        systembaseInputHost = base;
+        log("systembase input: added");
+        hookSystembaseBar(base);
+        setTimeout(() => {
+            logActionBarEntries(base);
+            setActionBarEntryText(base, "OpenDebugInStartMenu", "调试");
+        }, 250);
+    }
+    catch (error) {
+        log("systembase input: add failed: " + error);
+    }
+}
+
+function hookSystembaseClass(base) {
+    let proto = null;
+    try {
+        proto = Object.getPrototypeOf(base);
+    }
+    catch (_) {
+        proto = null;
+    }
+    if (!proto || proto.__pbzLaiyuanClassHooked) {
+        return;
+    }
+    const patch = (name) => {
+        try {
+            const orig = proto[name];
+            if (typeof orig !== "function") {
+                return;
+            }
+            proto[name] = function (...args) {
+                const result = orig.apply(this, args);
+                try {
+                    setTimeout(() => ensureSystembaseInput(), 0);
+                }
+                catch (_) {
+                    // ignore
+                }
+                return result;
+            };
+            systembaseClassHooks.push({ proto, name, orig });
+            log("systembase class hook: " + name);
+        }
+        catch (error) {
+            log("systembase class hook " + name + " failed: " + error);
+        }
+    };
+    patch("BP_OnActivated");
+    patch("Construct");
+    proto.__pbzLaiyuanClassHooked = true;
+    systembaseClassProto = proto;
+}
+
+function setActionBarEntryText(base, rowName, displayText) {
+    try {
+        const UE = require("ue");
+        const bar = findActionBarIn(base);
+        if (!bar) {
+            log("actionbar text: bar not found");
+            return;
+        }
+        const entries = bar.GetAllEntries();
+        const total = entries && typeof entries.Num === "function" ? Number(entries.Num()) : 0;
+        for (let i = 0; i < total; i++) {
+            const entry = entries.Get(i);
+            if (!entry) {
+                continue;
+            }
+            let row = "";
+            try {
+                row = entry.InputActionRowName || "";
+            }
+            catch (_) {
+                row = "";
+            }
+            if (row !== rowName) {
+                continue;
+            }
+            const text = UE.KismetTextLibrary.Conv_StringToText(displayText);
+            try {
+                entry.DisplayText = text;
+            }
+            catch (_) {
+                // ignore
+            }
+            try {
+                if (entry.RichText && typeof entry.RichText.SetPBZFormatText === "function") {
+                    entry.RichText.SetPBZFormatText(text);
+                }
+            }
+            catch (_) {
+                // ignore
+            }
+            log("actionbar text: set " + rowName + " -> " + displayText);
+        }
+    }
+    catch (error) {
+        log("actionbar text failed: " + error);
+    }
+}
+
+function refreshSystembaseInput(base) {
+    if (!base || systembaseRefreshing) {
+        return;
+    }
+    systembaseRefreshing = true;
+    try {
+        const UE = require("ue");
+        const row = "OpenDebugInStartMenu";
+        const text = UE.KismetTextLibrary.Conv_StringToText("调试");
+        const delegate = makeInputDelegate(onDebugInput);
+        try {
+            base.ChangeInputAndRegisterKey(false, text, row, 2, delegate);
+        }
+        catch (_) {
+            // ignore
+        }
+        try {
+            base.ChangeInputAndRegisterKey(true, text, row, 2, delegate);
+        }
+        catch (error) {
+            log("systembase refresh failed: " + error);
+        }
+        setTimeout(() => {
+            setActionBarEntryText(base, row, "调试");
+            systembaseRefreshing = false;
+        }, 80);
+    }
+    catch (error) {
+        systembaseRefreshing = false;
+        log("systembase refresh outer failed: " + error);
+    }
+}
+
+function hookSystembaseBar(base) {
+    if (!base) {
+        return;
+    }
+    try {
+        const bar = findActionBarIn(base);
+        if (bar && !bar.__pbzLaiyuanHooked) {
+            bar.OnActionBarUpdated.Add(() => {
+                scheduleActionBarText(base);
+            });
+            bar.__pbzLaiyuanHooked = true;
+            log("actionbar hook: OnActionBarUpdated");
+        }
+    }
+    catch (error) {
+        log("actionbar hook failed: " + error);
+    }
+    try {
+        const tabList = base.TabList;
+        if (tabList && tabList.OnTabSwitched && !tabList.__pbzLaiyuanHooked) {
+            tabList.OnTabSwitched.Add(() => {
+                scheduleActionBarText(base);
+            });
+            tabList.__pbzLaiyuanHooked = true;
+            log("tablist hook: OnTabSwitched");
+        }
+    }
+    catch (error) {
+        log("tablist hook failed: " + error);
+    }
+}
+
+function scheduleActionBarText(base) {
+    if (actionBarTextTimer !== null) {
+        clearTimeout(actionBarTextTimer);
+    }
+    actionBarTextTimer = setTimeout(() => {
+        actionBarTextTimer = null;
+        setActionBarEntryText(systembaseInputHost || base,
+            "OpenDebugInStartMenu", "调试");
+    }, 120);
+}
+
+function logActionBarEntries(base) {
+    try {
+        const UE = require("ue");
+        const bar = findActionBarIn(base);
+        if (!bar) {
+            log("actionbar probe: bar not found");
+            return;
+        }
+        const entries = bar.GetAllEntries();
+        const total = entries && typeof entries.Num === "function" ? Number(entries.Num()) : 0;
+        log("actionbar probe: entries=" + total);
+        for (let i = 0; i < total; i++) {
+            const entry = entries.Get(i);
+            if (!entry) {
+                continue;
+            }
+            let row = "";
+            try {
+                row = entry.InputActionRowName || "";
+            }
+            catch (_) {
+                row = "";
+            }
+            let text = "";
+            try {
+                if (entry.DisplayText) {
+                    text = UE.KismetTextLibrary.Conv_TextToString(entry.DisplayText);
+                }
+            }
+            catch (_) {
+                text = "";
+            }
+            let size = "?";
+            try {
+                const s = entry.GetDesiredSize();
+                size = Number(s.X) + "x" + Number(s.Y);
+            }
+            catch (_) {
+                // ignore
+            }
+            let vis = "?";
+            try {
+                vis = entry.GetVisibility();
+            }
+            catch (_) {
+                // ignore
+            }
+            log("actionbar entry[" + i + "] " + widgetClassName(entry) + ":"
+                + widgetName(entry) + " row=" + row + " text=\"" + text + "\""
+                + " size=" + size + " vis=" + vis);
+        }
+    }
+    catch (error) {
+        log("actionbar probe failed: " + error);
+    }
+}
+
+function removeSystembaseInput() {
+    if (!systembaseInputActive) {
+        return;
+    }
+    const base = systembaseInputHost;
+    try {
+        const UE = require("ue");
+        const text = UE.KismetTextLibrary.Conv_StringToText("调试");
+        base.ChangeInputAndRegisterKey(false, text, "OpenDebugInStartMenu", 2,
+            makeInputDelegate(onDebugInput));
+        log("systembase input: removed");
+    }
+    catch (error) {
+        log("systembase input: remove failed: " + error);
+    }
+    systembaseInputActive = false;
+    systembaseInputHost = null;
+}
+
+// 只做一次延迟合并，避免 Tick 每帧重复构建。
+function ensureEmbeddedSoon(widget, delayMs) {
+    if (embedScheduled !== null) {
+        return;
+    }
+    embedScheduled = setTimeout(() => {
+        embedScheduled = null;
+        try {
+            ensureEmbeddedPanel(widget);
+        }
+        catch (error) {
+            log("embedded refresh failed: " + error);
+        }
+    }, delayMs || 0);
+}
+
+function logObjectProbe(label, obj) {
+    if (!obj) {
+        log(label + ": null");
+        return;
+    }
+    const names = ["OnPreviewKeyDown", "OnKeyDown", "OnKeyUp", "Tick",
+        "BP_InitWidget", "BP_FirstInitWidget", "BackInput", "SetFocus",
+        "HasAnyUserFocus", "updateUnifiedText", "Construct", "Destruct"];
+    const present = [];
+    for (const name of names) {
+        try {
+            if (typeof obj[name] === "function") {
+                present.push(name);
+            }
+        }
+        catch (_) {
+            // ignore
+        }
+    }
+    log(label + " methods=[" + present.join(",") + "]");
+    try {
+        let proto = Object.getPrototypeOf(obj);
+        for (let depth = 0; depth < 8 && proto && proto !== Object.prototype; depth++) {
+            let name = "?";
+            try {
+                name = proto.constructor ? proto.constructor.name : "?";
+            }
+            catch (_) {
+                name = "?";
+            }
+            let own = [];
+            try {
+                own = Object.getOwnPropertyNames(proto)
+                    .filter((k) => /Key|Input|Focus|Tick|Init|Destruct|Activate|Open|Close|Unified|Back/i.test(k));
+            }
+            catch (_) {
+                own = [];
+            }
+            let hasPreview = "?";
+            try {
+                hasPreview = typeof proto.OnPreviewKeyDown;
+            }
+            catch (_) {
+                hasPreview = "?";
+            }
+            log(label + " proto d" + depth + " name=" + name
+                + " hasPreview=" + hasPreview + " own=[" + own.join(",") + "]");
+            try {
+                proto = Object.getPrototypeOf(proto);
+            }
+            catch (_) {
+                proto = null;
+            }
+        }
+    }
+    catch (error) {
+        log(label + " proto failed: " + error);
+    }
+}
+
+function getHostAppearance(host) {
+    try {
+        return host && host.W_Appearance_V2 ? host.W_Appearance_V2 : null;
+    }
+    catch (_) {
+        return null;
+    }
+}
+
+function isHostAppearanceActive(host) {
+    const appearance = getHostAppearance(host);
+    if (!appearance) {
+        return false;
+    }
+    let size = null;
+    try {
+        const s = appearance.GetDesiredSize();
+        size = { x: Number(s.X), y: Number(s.Y) };
+    }
+    catch (_) {
+        size = null;
+    }
+    if (!size || !(size.x > 0) || !(size.y > 0)) {
+        return false;
+    }
+    if (!chainVisible(appearance)) {
+        return false;
+    }
+    try {
+        const switcher = host.WidgetSwitcher_31;
+        if (switcher && typeof switcher.GetActiveWidget === "function") {
+            const active = switcher.GetActiveWidget();
+            if (active) {
+                return safeFullNameOf(active) === safeFullNameOf(appearance);
+            }
+        }
+    }
+    catch (_) {
+        // fall through
+    }
+    return true;
+}
+
+function findCharacterHost() {
+    try {
+        const UE = require("ue");
+        const pc = UE.GameplayStatics.GetPlayerController(gameInstance, 0);
+        const cls = UE.Class.Load(
+            "/Game/PBZContent/UI/UINew/System/Character/WB_CharacterV5.WB_CharacterV5_C");
+        if (!pc || !cls) {
+            return null;
+        }
+        const puerts = require("puerts");
+        const ref = puerts.$ref(null);
+        UE.WidgetBlueprintLibrary.GetAllWidgetsOfClass(pc, ref, cls, false);
+        const arr = puerts.$unref(ref);
+        const count = arr && typeof arr.Num === "function" ? Number(arr.Num()) : 0;
+        let fallback = null;
+        for (let i = 0; i < count; i++) {
+            const host = arr.Get(i);
+            if (!host) {
+                continue;
+            }
+            if (!fallback) {
+                fallback = host;
+            }
+            if (isHostAppearanceActive(host)) {
+                return host;
+            }
+        }
+        return fallback;
+    }
+    catch (error) {
+        log("find character host failed: " + error);
+        return null;
+    }
+}
+
+function patchCharacterHostProto(host) {
+    if (!host) {
+        return false;
+    }
+    let target = null;
+    let depth = 0;
+    let proto = null;
+    try {
+        proto = Object.getPrototypeOf(host);
+    }
+    catch (_) {
+        proto = null;
+    }
+    for (let d = 0; d < 6 && proto; d++) {
+        let own = [];
+        try {
+            own = Object.getOwnPropertyNames(proto);
+        }
+        catch (_) {
+            own = [];
+        }
+        if (own.indexOf("OnKeyDown") >= 0) {
+            target = proto;
+            depth = d;
+            break;
+        }
+        try {
+            proto = Object.getPrototypeOf(proto);
+        }
+        catch (_) {
+            proto = null;
+        }
+    }
+    if (!target) {
+        try {
+            target = Object.getPrototypeOf(host);
+        }
+        catch (_) {
+            target = null;
+        }
+    }
+    if (!target) {
+        log("character hook: proto missing");
+        return false;
+    }
+    if (target.__pbzLaiyuanHostPatched) {
+        characterHostProto = target;
+        return true;
+    }
+    const UE = require("ue");
+    const patch = (name, factory) => {
+        try {
+            if (typeof target[name] !== "function") {
+                return false;
+            }
+            const orig = target[name];
+            target[name] = factory(orig);
+            characterHostHooks.push({ proto: target, name, orig });
+            log("character hook: " + name);
+            return true;
+        }
+        catch (error) {
+            log("character hook " + name + " failed: " + error);
+            return false;
+        }
+    };
+    patch("OnKeyDown", (orig) => function (geometry, event) {
+        try {
+            if (this && this.__pbzLaiyuanHost && handleAppearanceKey(event)) {
+                return UE.WidgetBlueprintLibrary.Handled();
+            }
+        }
+        catch (_) {
+            // ignore
+        }
+        return orig.call(this, geometry, event);
+    });
+    patch("Tick", (orig) => function (...args) {
+        const result = orig.apply(this, args);
+        try {
+            if (this && this.__pbzLaiyuanHost) {
+                ensureHostVisible(this);
+            }
+        }
+        catch (_) {
+            // ignore
+        }
+        return result;
+    });
+    const initPatch = (orig) => function (...args) {
+        const result = orig.apply(this, args);
+        try {
+            setupCharacterHost(this);
+        }
+        catch (_) {
+            // ignore
+        }
+        return result;
+    };
+    patch("BP_InitWidget", initPatch);
+    patch("BP_FirstInitWidget", initPatch);
+    patch("Construct", initPatch);
+    patch("Destruct", (orig) => function (...args) {
+        try {
+            removeDebugInputEntry(this);
+            removeEmbeddedWidget();
+            removeDebugOutline();
+            embedActive = false;
+            log("character destruct: removed embed");
+        }
+        catch (_) {
+            // ignore
+        }
+        return orig.apply(this, args);
+    });
+    patch("FinishCurrentWidget", (orig) => function (...args) {
+        try {
+            removeDebugInputEntry(this);
+            removeEmbeddedWidget();
+            removeDebugOutline();
+            embedActive = false;
+            activeHostName = "";
+            log("character finish: removed embed");
+        }
+        catch (_) {
+            // ignore
+        }
+        return orig.apply(this, args);
+    });
+    patch("BackInput", (orig) => function (...args) {
+        try {
+            removeDebugInputEntry(this);
+            removeEmbeddedWidget();
+            removeDebugOutline();
+            embedActive = false;
+            activeHostName = "";
+            log("character back: removed embed");
+        }
+        catch (_) {
+            // ignore
+        }
+        return orig.apply(this, args);
+    });
+    target.__pbzLaiyuanHostPatched = true;
+    characterHostProto = target;
+    log("character hook: installed depth=" + depth);
+    return true;
+}
+
+function ensureHostVisible(host) {
+    const appearance = getHostAppearance(host);
+    if (!appearance) {
+        return;
+    }
+    const hostName = safeFullNameOf(host);
+    if (!isHostAppearanceActive(host)) {
+        if (activeHostName && activeHostName === hostName) {
+            activeHostName = "";
+            removeDebugInputEntry(host);
+            removeEmbeddedWidget();
+            removeDebugOutline();
+            embedActive = false;
+            log("character: appearance inactive, removed embed");
+        }
+        return;
+    }
+    activeHostName = hostName;
+    try {
+        ensureSystembaseInput();
+    }
+    catch (error) {
+        log("systembase input setup failed: " + error);
+    }
+    try {
+        let focused = false;
+        try {
+            focused = (typeof host.HasAnyUserFocus === "function" && host.HasAnyUserFocus())
+                || (typeof host.HasFocusedDescendants === "function" && host.HasFocusedDescendants());
+        }
+        catch (_) {
+            focused = false;
+        }
+        if (!focused) {
+            if (typeof host.SetIsFocusable === "function") {
+                host.SetIsFocusable(true);
+            }
+            host.SetFocus();
+            log("character focus: set");
+        }
+    }
+    catch (error) {
+        log("character focus failed: " + error);
+    }
+    installAppearanceClass(appearance);
+}
+
+function setupCharacterHost(host) {
+    if (!host) {
+        return;
+    }
+    try {
+        host.__pbzLaiyuanHost = true;
+    }
+    catch (_) {
+        // ignore
+    }
+    // 即使当前不在外观 Tab，也先装好外观类 hook，切过去时 Tick/BP_Init 才能触发。
+    const appearance = getHostAppearance(host);
+    if (appearance) {
+        try {
+            patchAppearanceClassProto(appearance);
+            appearance.__pbzLaiyuanAppearance = true;
+        }
+        catch (error) {
+            log("appearance class prep failed: " + error);
+        }
+    }
+    ensureHostVisible(host);
+}
+
+function setupAllCharacterHosts() {
+    try {
+        const UE = require("ue");
+        const pc = UE.GameplayStatics.GetPlayerController(gameInstance, 0);
+        const cls = UE.Class.Load(
+            "/Game/PBZContent/UI/UINew/System/Character/WB_CharacterV5.WB_CharacterV5_C");
+        if (!pc || !cls) {
+            return;
+        }
+        const puerts = require("puerts");
+        const ref = puerts.$ref(null);
+        UE.WidgetBlueprintLibrary.GetAllWidgetsOfClass(pc, ref, cls, false);
+        const arr = puerts.$unref(ref);
+        const count = arr && typeof arr.Num === "function" ? Number(arr.Num()) : 0;
+        for (let i = 0; i < count; i++) {
+            const host = arr.Get(i);
+            if (host) {
+                setupCharacterHost(host);
+            }
+        }
+    }
+    catch (error) {
+        log("setup character hosts failed: " + error);
+    }
+}
+
+// hook 角色外层 WB_CharacterV5_C 的 JS 原型（F8 与页面生命周期）。
+function hookCharacterHost() {
+    const host = findCharacterHost();
+    if (!host) {
+        if (characterHostDiscovery === null) {
+            let attempts = 0;
+            log("character hook: waiting for host (bounded discovery)");
+            characterHostDiscovery = setInterval(() => {
+                attempts++;
+                const found = findCharacterHost();
+                if (found) {
+                    clearInterval(characterHostDiscovery);
+                    characterHostDiscovery = null;
+                    patchCharacterHostProto(found);
+                    setupAllCharacterHosts();
+                    log("character hook: discovered after " + attempts);
+                }
+                else if (attempts >= 600) {
+                    clearInterval(characterHostDiscovery);
+                    characterHostDiscovery = null;
+                    log("character hook: discovery gave up");
+                }
+            }, 1000);
+        }
+        return false;
+    }
+    patchCharacterHostProto(host);
+    setupAllCharacterHosts();
+    return true;
+}
+
+function installAppearanceInstance(widget) {
+    if (!widget) {
+        return;
+    }
+    let installed = false;
+    try {
+        installed = !!widget.__pbzLaiyuanInstalled;
+    }
+    catch (_) {
+        installed = false;
+    }
+    if (installed) {
+        return;
+    }
+    try {
+        widget.__pbzLaiyuanInstalled = true;
+    }
+    catch (_) {
+        // ignore
+    }
+    appearanceInstance = widget;
+    const UE = require("ue");
+    const methods = ["OnPreviewKeyDown", "OnKeyDown", "OnKeyUp", "Tick",
+        "BP_InitWidget", "BackInput", "SetFocus", "HasAnyUserFocus", "updateUnifiedText"];
+    const present = [];
+    for (const name of methods) {
+        try {
+            if (typeof widget[name] === "function") {
+                present.push(name);
+            }
+        }
+        catch (_) {
+            // ignore
+        }
+    }
+    log("appearance instance methods=[" + present.join(",") + "]");
+    logObjectProbe("appearance instance", widget);
+    try {
+        const pc = UE.GameplayStatics.GetPlayerController(gameInstance, 0);
+        const cls = UE.Class.Load(
+            "/Game/PBZContent/UI/UINew/System/Character/WB_CharacterV5.WB_CharacterV5_C");
+        if (cls && pc) {
+            const puerts = require("puerts");
+            const ref = puerts.$ref(null);
+            UE.WidgetBlueprintLibrary.GetAllWidgetsOfClass(pc, ref, cls, false);
+            const arr = puerts.$unref(ref);
+            const count = arr && typeof arr.Num === "function" ? Number(arr.Num()) : 0;
+            for (let i = 0; i < count; i++) {
+                const host = arr.Get(i);
+                if (host) {
+                    logObjectProbe("character host[" + i + "]", host);
+                }
+            }
+        }
+    }
+    catch (error) {
+        log("character host probe failed: " + error);
+    }
+
+    // 优先挂实例；没有就沿 JS 原型链找 OnPreviewKeyDown。
+    let keyHooked = false;
+    try {
+        if (typeof widget.OnPreviewKeyDown === "function") {
+            const orig = widget.OnPreviewKeyDown;
+            widget.__pbzLaiyuanOrigPreview = orig;
+            widget.OnPreviewKeyDown = function (geometry, event) {
+                try {
+                    if (handleAppearanceKey(event)) {
+                        return UE.WidgetBlueprintLibrary.Handled();
+                    }
+                }
+                catch (_) {
+                    // ignore
+                }
+                return orig.call(this, geometry, event);
+            };
+            keyHooked = true;
+            log("appearance key hook: instance OnPreviewKeyDown");
+        }
+    }
+    catch (_) {
+        keyHooked = false;
+    }
+    if (!keyHooked) {
+        try {
+            let proto = Object.getPrototypeOf(widget);
+            for (let depth = 0; depth < 6 && proto; depth++) {
+                let has = false;
+                try {
+                    has = typeof proto.OnPreviewKeyDown === "function";
+                }
+                catch (_) {
+                    has = false;
+                }
+                if (has) {
+                    const orig = proto.OnPreviewKeyDown;
+                    appearanceKeyProto = proto;
+                    appearanceKeyOrig = orig;
+                    proto.OnPreviewKeyDown = function (geometry, event) {
+                        try {
+                            if (this && this.__pbzLaiyuanInstalled
+                                && handleAppearanceKey(event)) {
+                                return UE.WidgetBlueprintLibrary.Handled();
+                            }
+                        }
+                        catch (_) {
+                            // ignore
+                        }
+                        return orig.call(this, geometry, event);
+                    };
+                    keyHooked = true;
+                    log("appearance key hook: prototype depth " + depth);
+                    break;
+                }
+                try {
+                    proto = Object.getPrototypeOf(proto);
+                }
+                catch (_) {
+                    proto = null;
+                }
+            }
+        }
+        catch (_) {
+            keyHooked = false;
+        }
+    }
+    if (!keyHooked) {
+        log("appearance key hook: OnPreviewKeyDown not found");
+    }
+
+    try {
+        if (typeof widget.SetIsFocusable === "function") {
+            widget.SetIsFocusable(true);
+        }
+        else {
+            widget.bIsFocusable = true;
+        }
+        widget.SetFocus();
+        log("appearance focus: set");
+    }
+    catch (error) {
+        log("appearance focus failed: " + error);
+    }
+    ensureEmbeddedSoon(widget, 0);
+}
+
+function setupAppearanceWidget(widget) {
+    if (!widget) {
+        return;
+    }
+    try {
+        widget.__pbzLaiyuanAppearance = true;
+    }
+    catch (_) {
+        // ignore
+    }
+    try {
+        ensureSystembaseInput();
+    }
+    catch (error) {
+        log("systembase input setup failed: " + error);
+    }
+    let visible = false;
+    try {
+        const s = widget.GetDesiredSize();
+        visible = Number(s.X) > 0 && Number(s.Y) > 0 && chainVisible(widget);
+    }
+    catch (_) {
+        visible = false;
+    }
+    if (!visible) {
+        ensureEmbeddedSoon(widget, 0);
+        return;
+    }
+    let focused = false;
+    try {
+        focused = (typeof widget.HasAnyUserFocus === "function" && widget.HasAnyUserFocus())
+            || (typeof widget.HasFocusedDescendants === "function" && widget.HasFocusedDescendants());
+    }
+    catch (_) {
+        focused = false;
+    }
+    if (!focused) {
+        try {
+            if (typeof widget.SetIsFocusable === "function") {
+                widget.SetIsFocusable(true);
+            }
+            widget.SetFocus();
+            log("appearance focus: set");
+        }
+        catch (error) {
+            log("appearance focus failed: " + error);
+        }
+    }
+    ensureEmbeddedSoon(widget, 0);
+}
+
+// 给 W_Appearance_V2_C 自己的 JS 原型挂页面生命周期。
+function patchAppearanceClassProto(widget) {
+    if (!widget) {
+        return false;
+    }
+    let proto = null;
+    try {
+        proto = Object.getPrototypeOf(widget);
+    }
+    catch (_) {
+        proto = null;
+    }
+    if (!proto) {
+        return false;
+    }
+    if (proto.__pbzLaiyuanAppearancePatched) {
+        appearanceClassProto = proto;
+        return true;
+    }
+    const UE = require("ue");
+    const patch = (name, factory, addIfMissing) => {
+        let orig = null;
+        try {
+            orig = proto[name];
+        }
+        catch (_) {
+            orig = null;
+        }
+        if (typeof orig !== "function" && !addIfMissing) {
+            return false;
+        }
+        try {
+            proto[name] = factory(orig);
+            appearanceClassHooks.push({
+                proto,
+                name,
+                orig: typeof orig === "function" ? orig : null,
+                added: typeof orig !== "function",
+            });
+            log("appearance class hook: " + name);
+            return true;
+        }
+        catch (error) {
+            log("appearance class hook " + name + " failed: " + error);
+            return false;
+        }
+    };
+    patch("Tick", (orig) => function (...args) {
+        const result = orig ? orig.apply(this, args) : undefined;
+        try {
+            if (this && this.__pbzLaiyuanAppearance) {
+                ensureEmbeddedSoon(this, 250);
+            }
+        }
+        catch (_) {
+            // ignore
+        }
+        return result;
+    });
+    patch("updateUnifiedText", (orig) => function (...args) {
+        const result = orig ? orig.apply(this, args) : undefined;
+        try {
+            if (this && this.__pbzLaiyuanAppearance) {
+                ensureEmbeddedSoon(this, 0);
+            }
+        }
+        catch (_) {
+            // ignore
+        }
+        return result;
+    });
+    const setup = (orig) => function (...args) {
+        const result = orig ? orig.apply(this, args) : undefined;
+        try {
+            setupAppearanceWidget(this);
+        }
+        catch (_) {
+            // ignore
+        }
+        return result;
+    };
+    patch("BP_InitWidget", setup);
+    patch("BP_FirstInitWidget", setup);
+    patch("Destruct", (orig) => function (...args) {
+        try {
+            removeEmbeddedWidget();
+            removeDebugOutline();
+            embedActive = false;
+            activeHostName = "";
+            log("appearance destruct: removed embed");
+        }
+        catch (_) {
+            // ignore
+        }
+        return orig ? orig.apply(this, args) : undefined;
+    });
+    const keyPatch = (orig) => function (geometry, event) {
+        try {
+            if (this && this.__pbzLaiyuanAppearance && handleAppearanceKey(event)) {
+                return UE.WidgetBlueprintLibrary.Handled();
+            }
+        }
+        catch (_) {
+            // ignore
+        }
+        return orig ? orig.call(this, geometry, event) : UE.WidgetBlueprintLibrary.Unhandled();
+    };
+    patch("OnKeyDown", keyPatch, true);
+    patch("OnPreviewKeyDown", keyPatch, true);
+    proto.__pbzLaiyuanAppearancePatched = true;
+    appearanceClassProto = proto;
+    log("appearance class hook: installed");
+    return true;
+}
+
+function installAppearanceClass(widget) {
+    if (!widget) {
+        return;
+    }
+    patchAppearanceClassProto(widget);
+    setupAppearanceWidget(widget);
+}
+
+// hook 游戏自己的外观 JS mixin，替代 setInterval 轮询。
+function hookAppearanceMixin() {
+    try {
+        const mod = require("UI/Widget/Appearance");
+        const P = mod && mod.AppearanceMixinInterface && mod.AppearanceMixinInterface.prototype;
+        if (!P) {
+            log("appearance hook: class missing");
+            return false;
+        }
+        if (P.pbzLaiyuanHooked) {
+            log("appearance hook: already installed");
+            return true;
+        }
+        const hook = { prototype: P };
+        const origInit = P.BP_InitWidget;
+        if (typeof origInit === "function") {
+            hook.origInit = origInit;
+            P.BP_InitWidget = function (...args) {
+                const result = origInit.apply(this, args);
+                try {
+                    installAppearanceInstance(this);
+                }
+                catch (error) {
+                    log("appearance init failed: " + error);
+                }
+                return result;
+            };
+        }
+        const origFirst = P.BP_FirstInitWidget;
+        if (typeof origFirst === "function") {
+            hook.origFirst = origFirst;
+            P.BP_FirstInitWidget = function (...args) {
+                const result = origFirst.apply(this, args);
+                try {
+                    installAppearanceInstance(this);
+                }
+                catch (_) {
+                    // ignore
+                }
+                return result;
+            };
+        }
+        const origUpdate = P.updateUnifiedText;
+        if (typeof origUpdate === "function") {
+            hook.origUpdate = origUpdate;
+            P.updateUnifiedText = function (...args) {
+                const result = origUpdate.apply(this, args);
+                try {
+                    if (this && this.__pbzLaiyuanInstalled) {
+                        ensureEmbeddedSoon(this, 0);
+                    }
+                }
+                catch (_) {
+                    // ignore
+                }
+                return result;
+            };
+        }
+        const origTick = P.Tick;
+        if (typeof origTick === "function") {
+            hook.origTick = origTick;
+            P.Tick = function (...args) {
+                const result = origTick.apply(this, args);
+                try {
+                    if (this) {
+                        if (!this.__pbzLaiyuanInstalled) {
+                            installAppearanceInstance(this);
+                        }
+                        ensureEmbeddedSoon(this, 250);
+                    }
+                }
+                catch (_) {
+                    // ignore
+                }
+                return result;
+            };
+        }
+        const origDestruct = P.Destruct;
+        if (typeof origDestruct === "function") {
+            hook.origDestruct = origDestruct;
+            P.Destruct = function (...args) {
+                try {
+                    removeEmbeddedWidget();
+                    removeDebugOutline();
+                    embedActive = false;
+                    log("appearance destruct: removed embed");
+                }
+                catch (_) {
+                    // ignore
+                }
+                return origDestruct.apply(this, args);
+            };
+        }
+        P.pbzLaiyuanHooked = true;
+        appearanceHook = hook;
+        log("appearance hook: installed");
+
+        // 已经打开的外观页不会再走 BP_InitWidget，补一次实例安装。
+        try {
+            const UE = require("ue");
+            const pc = UE.GameplayStatics.GetPlayerController(gameInstance, 0);
+            const found = findActiveAppearance(UE, pc);
+            if (found) {
+                installAppearanceInstance(found.appearance);
+            }
+        }
+        catch (error) {
+            log("appearance initial scan failed: " + error);
+        }
+        return true;
+    }
+    catch (error) {
+        log("appearance hook failed: " + error);
+        return false;
+    }
+}
+
 function toggle() {
     try {
         const UE = require("ue");
@@ -1192,30 +3468,63 @@ function toggle() {
     }
 }
 
+function applyDebugStyle() {
+    globalThis.pbzAppearanceDebug = !!debugStyle;
+    if (typeof globalThis.pbzAppearanceDebugSink === "function") {
+        globalThis.pbzAppearanceDebugSink(!!debugStyle);
+    }
+    if (embedBg) {
+        try {
+            // 4 = SelfHitTestInvisible, 1 = Collapsed
+            embedBg.SetVisibility(debugStyle ? 4 : 1);
+        }
+        catch (_) {
+            // ignore
+        }
+    }
+    if (debugOutline) {
+        try {
+            debugOutline.SetVisibility(debugStyle ? 4 : 1);
+        }
+        catch (_) {
+            // ignore
+        }
+    }
+}
+
+// F7 浮层保留但默认不出现、不绑定按键；F8 只切换外观页嵌入面板的调试底色。
 function poll() {
     try {
         const UE = require("ue");
         if (!gameInstance) {
             gameInstance = require("puerts").argv.getByName("GameInstance");
         }
-        if (!key) {
-            key = makeKey(UE);
-            if (key) {
-                log("toggle key: " + TOGGLE_KEY);
+        if (!debugKey) {
+            debugKey = makeKey(UE, DEBUG_KEY);
+            if (debugKey) {
+                log("debug key: " + DEBUG_KEY);
             }
         }
-        if (!gameInstance || !key) {
+        if (!gameInstance || !debugKey) {
             return;
         }
         const pc = UE.GameplayStatics.GetPlayerController(gameInstance, 0);
         if (!pc) {
             return;
         }
-        const down = !!pc.IsInputKeyDown(key);
-        if (down && !wasDown) {
-            toggle();
+        let down = !!pc.IsInputKeyDown(debugKey);
+        try {
+            down = down || !!pc.WasInputKeyJustPressed(debugKey);
         }
-        wasDown = down;
+        catch (_) {
+            // 部分输入模式下不可用
+        }
+        if (down && !debugWasDown) {
+            debugStyle = !debugStyle;
+            applyDebugStyle();
+            log("debug style " + (debugStyle ? "on" : "off"));
+        }
+        debugWasDown = down;
     }
     catch (_) {
         // 世界尚未就绪
@@ -1250,12 +3559,145 @@ function removePanel() {
 
 function stop() {
     clearTimers();
+    try {
+        removeDebugInputEntry(debugInputHost);
+        removeSystembaseInput();
+    }
+    catch (_) {
+        // ignore
+    }
+    if (characterHostDiscovery !== null) {
+        clearInterval(characterHostDiscovery);
+        characterHostDiscovery = null;
+    }
+    for (const hook of characterHostHooks) {
+        try {
+            hook.proto[hook.name] = hook.orig;
+        }
+        catch (_) {
+            // ignore
+        }
+    }
+    characterHostHooks = [];
+    if (characterHostProto) {
+        try {
+            characterHostProto.__pbzLaiyuanHostPatched = false;
+        }
+        catch (_) {
+            // ignore
+        }
+    }
+    characterHostProto = null;
+    for (const hook of appearanceClassHooks) {
+        try {
+            if (hook.added) {
+                delete hook.proto[hook.name];
+            }
+            else {
+                hook.proto[hook.name] = hook.orig;
+            }
+        }
+        catch (_) {
+            // ignore
+        }
+    }
+    appearanceClassHooks = [];
+    if (appearanceClassProto) {
+        try {
+            appearanceClassProto.__pbzLaiyuanAppearancePatched = false;
+        }
+        catch (_) {
+            // ignore
+        }
+    }
+    appearanceClassProto = null;
+    for (const hook of systembaseClassHooks) {
+        try {
+            hook.proto[hook.name] = hook.orig;
+        }
+        catch (_) {
+            // ignore
+        }
+    }
+    systembaseClassHooks = [];
+    if (systembaseClassProto) {
+        try {
+            systembaseClassProto.__pbzLaiyuanClassHooked = false;
+        }
+        catch (_) {
+            // ignore
+        }
+    }
+    systembaseClassProto = null;
+    if (embedScheduled !== null) {
+        clearTimeout(embedScheduled);
+        embedScheduled = null;
+    }
+    if (appearanceHook) {
+        const P = appearanceHook.prototype;
+        try {
+            if (appearanceHook.origInit) {
+                P.BP_InitWidget = appearanceHook.origInit;
+            }
+            if (appearanceHook.origFirst) {
+                P.BP_FirstInitWidget = appearanceHook.origFirst;
+            }
+            if (appearanceHook.origUpdate) {
+                P.updateUnifiedText = appearanceHook.origUpdate;
+            }
+            if (appearanceHook.origTick) {
+                P.Tick = appearanceHook.origTick;
+            }
+            if (appearanceHook.origDestruct) {
+                P.Destruct = appearanceHook.origDestruct;
+            }
+            P.pbzLaiyuanHooked = false;
+        }
+        catch (_) {
+            // ignore
+        }
+        appearanceHook = null;
+    }
+    if (appearanceInstance) {
+        try {
+            if (appearanceInstance.__pbzLaiyuanOrigPreview) {
+                appearanceInstance.OnPreviewKeyDown = appearanceInstance.__pbzLaiyuanOrigPreview;
+                appearanceInstance.__pbzLaiyuanOrigPreview = null;
+            }
+        }
+        catch (_) {
+            // ignore
+        }
+        try {
+            appearanceInstance.__pbzLaiyuanInstalled = false;
+        }
+        catch (_) {
+            // ignore
+        }
+        appearanceInstance = null;
+    }
+    if (appearanceKeyProto && appearanceKeyOrig) {
+        try {
+            appearanceKeyProto.OnPreviewKeyDown = appearanceKeyOrig;
+        }
+        catch (_) {
+            // ignore
+        }
+    }
+    appearanceKeyProto = null;
+    appearanceKeyOrig = null;
     removePanel();
+    removeEmbeddedWidget();
+    removeDebugOutline();
+    embedActive = false;
     removeBarLabels();
     removeCombatResourceLabel();
     gameInstance = null;
     key = null;
     wasDown = false;
+    debugKey = null;
+    debugWasDown = false;
+    debugStyle = false;
     hudFont = null;
     hudFontObject = null;
     barAttachAttempts = 0;
@@ -1265,19 +3707,21 @@ function stop() {
 log("started");
 try {
     gameInstance = require("puerts").argv.getByName("GameInstance");
+    debugStyle = !!globalThis.pbzAppearanceDebug;
     ensureBarLabels();
     ensureCombatResourceLabel();
+    hookCharacterHost();
 }
 catch (error) {
     log("initial bar label attach failed: " + error);
 }
-every(poll, POLL_MS);
 every(ensureBarLabels, BAR_ATTACH_MS);
 every(refreshBarLabels, BAR_REFRESH_MS);
 every(ensureCombatResourceLabel, COMBAT_RESOURCE_ATTACH_MS);
 every(refreshCombatResource, COMBAT_RESOURCE_REFRESH_MS);
+// 数值没有可靠的变更事件，保留低频刷新；只在面板可见时执行。
 every(() => {
-    if (visible) {
+    if (visible || embedActive) {
         refresh();
     }
 }, REFRESH_MS);
