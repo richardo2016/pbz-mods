@@ -15,6 +15,7 @@ Every mod must export `stop()` and clean up its timers and events there.
 | Mod | Folder | What it does |
 | --- | --- | --- |
 | 属性来源 (Attribute Sources) | `mods/shuxing-laiyuan` | Shows black stone / amber counts, their permanent bonuses and live character stats. It also keeps `current/max` on the right end of the player health and Shachi bars. Toggle the panel with `F7`. |
+| HUD 锚点边框 (HUD Anchor Borders) | `mods/hud-anchor-debug` | Debug helper: outlines the player bars and quick-slot controls. Toggle with `F8`. Uses the shared `mods/_shared/hud-anchors.js` resolver. |
 
 ## Install a mod
 
@@ -61,6 +62,15 @@ much longer. `mods/shuxing-laiyuan` therefore anchors its `current/max`
 `TextBlock` with a fixed `HorizontalBox` spacer derived from `BarX` plus the
 Shachi end-glow offset. Do not derive the bar end by scaling `BarX`
 proportionally.
+
+Shared quick-slot anchors live in `mods/_shared/hud-anchors.js`. The top
+medicine slot is `WB_quickslot.TopOverlay`; the bottom slot is the nearest
+40-200 px Overlay ancestor of `BottomAction`/`BottomMedicineNum`, because
+`WB_quickslot` has no `BottomOverlay` field. The four right slots are
+`MainWeaponOverlay`, `MainWeaponOverlay_1`, `Overlay_ShaChiWeapon_1` and
+`Overlay_ShaChiWeapon_2`. Layout bounds are square while the diamond artwork
+overflows them, so rectangular debug borders are expected to look larger than
+the diamond.
 
 ## License
 

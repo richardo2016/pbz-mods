@@ -18,6 +18,9 @@ if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
 $modsRoot = Join-Path $PSScriptRoot "mods"
 $checked = 0
 foreach ($modDir in Get-ChildItem -LiteralPath $modsRoot -Directory) {
+    if ($modDir.Name.StartsWith("_")) {
+        continue
+    }
     $metaPath = Join-Path $modDir.FullName "mod.json"
     if (-not (Test-Path -LiteralPath $metaPath)) {
         throw "Missing mod.json in $($modDir.FullName)"
@@ -31,6 +34,18 @@ foreach ($modDir in Get-ChildItem -LiteralPath $modsRoot -Directory) {
         $checked++
     }
     Write-Host "$($meta.name) $($meta.version): syntax ok"
+}
+
+$sharedRoot = Join-Path $modsRoot "_shared"
+if (Test-Path -LiteralPath $sharedRoot) {
+    foreach ($file in Get-ChildItem -LiteralPath $sharedRoot -Recurse -Filter *.js) {
+        node --check $file.FullName
+        if ($LASTEXITCODE -ne 0) {
+            throw "Syntax error in $($file.FullName)"
+        }
+        $checked++
+    }
+    Write-Host "_shared: syntax ok"
 }
 
 foreach ($test in Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot "tests") -Filter *.js) {

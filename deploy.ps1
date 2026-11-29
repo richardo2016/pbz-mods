@@ -24,9 +24,20 @@ if (-not (Test-Path -LiteralPath $ModsDir)) {
 }
 
 foreach ($modDir in Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot "mods") -Directory) {
+    if ($modDir.Name.StartsWith("_")) {
+        continue
+    }
     $meta = Get-Content -LiteralPath (Join-Path $modDir.FullName "mod.json") -Raw -Encoding UTF8 | ConvertFrom-Json
     $target = Join-Path $ModsDir $meta.folder
     New-Item -ItemType Directory -Force -Path $target | Out-Null
     Copy-Item -Path (Join-Path $modDir.FullName "*") -Destination $target -Recurse -Force
     Write-Host "Deployed $($meta.name) -> $target"
+}
+
+$sharedRoot = Join-Path $PSScriptRoot "mods\_shared"
+if (Test-Path -LiteralPath $sharedRoot) {
+    $target = Join-Path $ModsDir "_shared"
+    New-Item -ItemType Directory -Force -Path $target | Out-Null
+    Copy-Item -Path (Join-Path $sharedRoot "*") -Destination $target -Recurse -Force
+    Write-Host "Deployed _shared -> $target"
 }
