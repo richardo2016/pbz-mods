@@ -139,6 +139,126 @@ function attachSizedOutline(UE, host, width, height, color, anchor) {
     return true;
 }
 
+function attachActionGizmo(UE, hud) {
+    try {
+        const weaponUI = hud && hud.W_WeaponUI;
+        const action = weaponUI && weaponUI.PureShaChiAction;
+        if (!action) {
+            log("g-action gizmo: action=null");
+            return false;
+        }
+        let host = null;
+        try {
+            host = action.GetParent();
+        }
+        catch (_) {
+            host = null;
+        }
+        if (!host) {
+            host = anchors.overlayHost(action);
+        }
+        if (!host) {
+            log("g-action gizmo: host=null");
+            return false;
+        }
+        const transform = action.RenderTransform;
+        const size = action.GetDesiredSize();
+        const frame = UE.NewObject(UE.SizeBox.StaticClass(), host);
+        frame.SetWidthOverride(size && size.X > 0 ? size.X : 32);
+        frame.SetHeightOverride(size && size.Y > 0 ? size.Y : 32);
+        const outline = makeOutline(UE, frame, [1.0, 0.0, 1.0], 2);
+        frame.SetContent(outline);
+        const slot = host.AddChildToOverlay(frame);
+        if (!slot) {
+            log("g-action gizmo: slot=null");
+            return false;
+        }
+        slot.SetHorizontalAlignment(2);
+        slot.SetVerticalAlignment(2);
+        slot.SetPadding(new UE.Margin(0, 0, 0, 0));
+        slot.SetZOrder(2000);
+        frame.SetRenderTranslation(new UE.Vector2D(
+            Number(transform.Translation.X),
+            Number(transform.Translation.Y)));
+        entries.push({ host, widget: frame, anchor: "g-action" });
+        log("g-action gizmo host=" + anchors.describeWidget(host)
+            + " trans=" + transform.Translation.X + "," + transform.Translation.Y
+            + " size=" + (size ? size.X + "x" + size.Y : "?"));
+        return true;
+    }
+    catch (error) {
+        log("g-action gizmo failed: " + error);
+        return false;
+    }
+}
+
+function attachWidgetGizmo(UE, widget, color, label) {
+    try {
+        if (!widget) {
+            log("gizmo " + label + ": widget=null");
+            return false;
+        }
+        let host = null;
+        try {
+            host = widget.GetParent();
+        }
+        catch (_) {
+            host = null;
+        }
+        if (!host) {
+            host = anchors.overlayHost(widget);
+        }
+        if (!host) {
+            log("gizmo " + label + ": host=null");
+            return false;
+        }
+        const transform = widget.RenderTransform;
+        const size = widget.GetDesiredSize();
+        const width = size && size.X > 0 ? size.X : 32;
+        const height = size && size.Y > 0 ? size.Y : 32;
+        const frame = UE.NewObject(UE.SizeBox.StaticClass(), host);
+        frame.SetWidthOverride(width);
+        frame.SetHeightOverride(height);
+        const outline = makeOutline(UE, frame, color, 2);
+        frame.SetContent(outline);
+        const slot = host.AddChildToOverlay(frame);
+        if (!slot) {
+            log("gizmo " + label + ": slot=null");
+            return false;
+        }
+        let ha = 2;
+        let va = 2;
+        try {
+            const targetSlot = widget.Slot;
+            ha = targetSlot.HorizontalAlignment;
+            va = targetSlot.VerticalAlignment;
+            if (ha === 0 && va === 0) {
+                ha = 2;
+                va = 2;
+            }
+        }
+        catch (_) {
+            // use centered fallback
+        }
+        slot.SetHorizontalAlignment(ha);
+        slot.SetVerticalAlignment(va);
+        slot.SetPadding(new UE.Margin(0, 0, 0, 0));
+        slot.SetZOrder(2000);
+        frame.SetRenderTranslation(new UE.Vector2D(
+            Number(transform.Translation.X),
+            Number(transform.Translation.Y)));
+        entries.push({ host, widget: frame, anchor: label });
+        log("gizmo " + label + " host=" + anchors.describeWidget(host)
+            + " trans=" + transform.Translation.X + "," + transform.Translation.Y
+            + " size=" + width + "x" + height + " align=" + ha + "," + va);
+        return true;
+    }
+    catch (error) {
+        log("gizmo " + label + " failed: " + error);
+        return false;
+    }
+}
+
 function clearEntries() {
     for (const entry of entries) {
         try {
@@ -154,6 +274,456 @@ function clearEntries() {
         }
     }
     entries = [];
+}
+
+function dumpTagMap(label, map) {
+    if (!map) {
+        log(label + "=null");
+        return;
+    }
+    let count = 0;
+    try {
+        const max = map.GetMaxIndex();
+        for (let i = 0; i <= max; i++) {
+            if (!map.IsValidIndex(i)) {
+                continue;
+            }
+            const key = map.GetKey(i);
+            const value = map.Get(key);
+            const tag = key && key.TagName ? key.TagName : String(key);
+            log(label + "[" + tag + "]=" + value);
+            count++;
+        }
+    }
+    catch (error) {
+        log(label + " dump failed: " + error);
+    }
+    if (count === 0) {
+        log(label + "=<empty>");
+    }
+}
+
+function dumpGEUIDataArray(label, array) {
+    if (!array) {
+        log(label + "=null");
+        return;
+    }
+    try {
+        const count = Number(array.Num());
+        log(label + " count=" + count);
+        for (let i = 0; i < count; i++) {
+            const item = array.Get(i);
+            const tag = item && item.GETag && item.GETag.TagName
+                ? item.GETag.TagName
+                : "?";
+            log(label + "[" + i + "] " + tag + "=" + (item ? item.GEValue : "?"));
+        }
+    }
+    catch (error) {
+        log(label + " dump failed: " + error);
+    }
+}
+
+function dumpGEDisplayArray(label, array, UE, level, maxLevel) {
+    if (!array) {
+        log(label + "=null");
+        return;
+    }
+    try {
+        const count = Number(array.Num());
+        log(label + " count=" + count);
+        for (let i = 0; i < count; i++) {
+            const item = array.Get(i);
+            let desc = "";
+            try {
+                if (item && item.GEDescription && item.GEDescription.ValueCache) {
+                    desc = UE.KismetTextLibrary.Conv_TextToString(item.GEDescription.ValueCache);
+                }
+            }
+            catch (_) {
+                desc = "?";
+            }
+            let namespace = "?";
+            let key = "?";
+            try {
+                if (item && item.GEDescription) {
+                    namespace = item.GEDescription.Namespace || "";
+                    key = item.GEDescription.Key || "";
+                }
+            }
+            catch (_) {
+                // ignore
+            }
+            let curveInfo = "curve=none";
+            try {
+                const curve = item && item.CurveFloat && item.CurveFloat.LoadSynchronous();
+                if (curve && typeof curve.GetFloatValue === "function") {
+                    const normalized = maxLevel > 1 ? (level - 1) / (maxLevel - 1) : 1;
+                    curveInfo = "curve(level)=" + curve.GetFloatValue(level)
+                        + " curve(level-1)=" + curve.GetFloatValue(level - 1)
+                        + " curve(norm)=" + curve.GetFloatValue(normalized);
+                }
+            }
+            catch (_) {
+                curveInfo = "curve=?";
+            }
+            log(label + "[" + i + "] desc=" + desc + " default=" + (item ? item.DefaultValue : "?")
+                + " ns=" + namespace + " key=" + key + " " + curveInfo);
+        }
+    }
+    catch (error) {
+        log(label + " dump failed: " + error);
+    }
+}
+
+function dumpShaqiWeaponData(backpack, weaponID, level, UE) {
+    try {
+        const data = backpack.GetShaqiWeaponTableData(weaponID);
+        if (!data) {
+            log("readout shadow-data=null");
+            return;
+        }
+        log("readout shadow-data ItemId=" + data.ItemId);
+        dumpGEUIDataArray("readout shadow-default-ge", data.DefaultGEUIData);
+        const levels = data.ShaChiWeaponUpLevelData;
+        if (!levels) {
+            log("readout shadow-levels=null");
+            return;
+        }
+        const count = Number(levels.Num());
+        dumpGEDisplayArray("readout shadow-ui-display", data.UIAttributeDatas, UE, level, count);
+        log("readout shadow-levels count=" + count + " currentLevel=" + level);
+        const index = Math.max(0, Math.min(count - 1, Number(level) - 1));
+        if (count > 0 && levels.IsValidIndex(index)) {
+            const levelData = levels.Get(index);
+            log("readout shadow-level[" + index + "] AttackMultipliers="
+                + (levelData ? levelData.AttackMultipliers : "?"));
+            dumpGEUIDataArray("readout shadow-level-ge", levelData && levelData.GEUIDataArray);
+        }
+    }
+    catch (error) {
+        log("readout shadow-data failed: " + error);
+    }
+}
+
+function widgetChildren(widget) {
+    const kids = [];
+    try {
+        if (typeof widget.GetChildrenCount === "function") {
+            const count = Number(widget.GetChildrenCount());
+            for (let i = 0; i < count; i++) {
+                const child = widget.GetChildAt(i);
+                if (child) {
+                    kids.push(child);
+                }
+            }
+        }
+    }
+    catch (_) {
+        // not a panel
+    }
+    try {
+        if (typeof widget.GetContent === "function") {
+            const content = widget.GetContent();
+            if (content) {
+                kids.push(content);
+            }
+        }
+    }
+    catch (_) {
+        // not a content widget
+    }
+    try {
+        const root = widget.WidgetTree && widget.WidgetTree.RootWidget;
+        if (root && kids.indexOf(root) < 0) {
+            kids.push(root);
+        }
+    }
+    catch (_) {
+        // not a user widget
+    }
+    return kids;
+}
+
+function widgetFullName(widget) {
+    try {
+        return widget.GetFullName();
+    }
+    catch (_) {
+        return "?";
+    }
+}
+
+function widgetSlotText(widget) {
+    try {
+        const slot = widget.Slot;
+        if (!slot) {
+            return "none";
+        }
+        let text = "";
+        try {
+            text += "class=" + slot.GetClass().GetName();
+        }
+        catch (_) {
+            text += "class=?";
+        }
+        try {
+            text += " h=" + slot.HorizontalAlignment + " v=" + slot.VerticalAlignment;
+        }
+        catch (_) {
+            text += " align=?";
+        }
+        try {
+            const p = slot.Padding;
+            text += " padding=" + [p.Left, p.Top, p.Right, p.Bottom].join(",");
+        }
+        catch (_) {
+            text += " padding=?";
+        }
+        try {
+            const position = slot.GetPosition();
+            text += " pos=" + position.X + "," + position.Y;
+        }
+        catch (_) {
+            // not a canvas slot
+        }
+        try {
+            const size = slot.GetSize();
+            text += " size=" + size.X + "," + size.Y;
+        }
+        catch (_) {
+            // not a canvas slot
+        }
+        return text;
+    }
+    catch (_) {
+        return "?";
+    }
+}
+
+function parentChainText(widget, depth) {
+    const chain = [];
+    let current = widget;
+    for (let i = 0; i < depth && current; i++) {
+        chain.push(anchors.describeWidget(current)
+            + " [" + widgetFullName(current) + "]");
+        try {
+            current = current.GetParent();
+        }
+        catch (_) {
+            break;
+        }
+    }
+    return chain.join(" <- ");
+}
+
+function dumpWeaponTreeNode(label, widget, depth) {
+    if (!widget) {
+        return;
+    }
+    const details = anchors.describeWidget(widget);
+    let vis = "?";
+    let opacity = "?";
+    try {
+        vis = widget.GetVisibility();
+    }
+    catch (_) {
+        // ignore
+    }
+    try {
+        opacity = widget.GetRenderOpacity();
+    }
+    catch (_) {
+        // ignore
+    }
+    log("tree " + label + " " + details
+        + " full=" + widgetFullName(widget)
+        + " vis=" + vis + " opacity=" + opacity);
+    log("tree " + label + " slot=" + widgetSlotText(widget));
+    log("tree " + label + " chain=" + parentChainText(widget, depth));
+    let kids = [];
+    try {
+        kids = widgetChildren(widget);
+    }
+    catch (_) {
+        kids = [];
+    }
+    if (kids.length > 0) {
+        log("tree " + label + " children=" + kids.length);
+        for (let i = 0; i < kids.length && i < 20; i++) {
+            log("tree " + label + " child[" + i + "] "
+                + anchors.describeWidget(kids[i]) + " full=" + widgetFullName(kids[i]));
+        }
+    }
+}
+
+function dumpWeaponTree(hud, UE) {
+    try {
+        const weaponUI = hud && hud.W_WeaponUI;
+        if (!weaponUI) {
+            log("tree weaponUI=null");
+            return;
+        }
+        const root = weaponUI.WidgetTree && weaponUI.WidgetTree.RootWidget;
+        log("tree weaponUI=" + anchors.describeWidget(weaponUI));
+        const matches = [];
+        const queue = [root];
+        let count = 0;
+        while (queue.length > 0 && count < 3000) {
+            const widget = queue.shift();
+            if (!widget) {
+                continue;
+            }
+            count++;
+            const text = anchors.describeWidget(widget) + " " + widgetFullName(widget);
+            if (/PureShachi|ShaChi|Shaqi|WeaponIcon|MainWeapon|Overlay_30|spirtiShadow|Bullet/i.test(text)) {
+                matches.push(widget);
+            }
+            for (const child of widgetChildren(widget)) {
+                queue.push(child);
+            }
+        }
+        log("tree matched=" + matches.length + " scanned=" + count);
+        for (let i = 0; i < matches.length; i++) {
+            dumpWeaponTreeNode("match[" + i + "]", matches[i], 10);
+        }
+
+        // Always include the known containers even if their names change.
+        const known = [
+            ["Overlay_WeaponIcon", weaponUI.Overlay_WeaponIcon],
+            ["MainWeaponOverlay", weaponUI.MainWeaponOverlay],
+            ["MainWeaponOverlay_1", weaponUI.MainWeaponOverlay_1],
+            ["Overlay_ShaChiWeapon_1", weaponUI.Overlay_ShaChiWeapon_1],
+            ["Overlay_ShaChiWeapon_2", weaponUI.Overlay_ShaChiWeapon_2],
+            ["spirtiShadow", weaponUI.spirtiShadow],
+            ["PureShachiNum", weaponUI.PureShachiNum],
+            ["CombatArtActionOverlay", weaponUI.CombatArtActionOverlay],
+            ["NS_UI_PureShaChi_Full_002", weaponUI.NS_UI_PureShaChi_Full_002],
+            ["NS_UI_PureShaChi_Bullet_002", weaponUI.NS_UI_PureShaChi_Bullet_002],
+            ["BulletNum", weaponUI.BulletNum],
+            ["BulletText", weaponUI.BulletText],
+            ["BulletImage_RatioBar", weaponUI.BulletImage_RatioBar],
+        ];
+        for (const [name, widget] of known) {
+            dumpWeaponTreeNode("known:" + name, widget, 10);
+        }
+    }
+    catch (error) {
+        log("tree dump failed: " + error);
+    }
+}
+
+function dumpCombatReadouts(hud) {
+    try {
+        const UE = require("ue");
+        dumpWeaponTree(hud, UE);
+        const pc = UE.GameplayStatics.GetPlayerController(gameInstance, 0);
+        const backpack = pc && UE.SubsystemBlueprintLibrary.GetWorldSubsystem(
+            pc, UE.PBZBackPackSubsystem.StaticClass());
+        if (!backpack) {
+            log("readout backpack=null");
+            return;
+        }
+
+        const current = Number(backpack.GetCurrentUltimateCharge());
+        const max = Number(backpack.GetMaxUltimateCharge());
+        log("readout pure-shachi=" + current + "/" + max);
+
+        const player = UE.GameplayStatics.GetPlayerCharacter(gameInstance, 0);
+        if (player) {
+            const names = [
+                "Attack", "Attack_Lv1",
+                "ShachiAttack", "ShachiAttack_Lv1",
+                "UltimateCharge", "UltimateCharge_Max",
+                "UltimateChargeCount", "UltimateChargeCount_Max",
+            ];
+            for (const name of names) {
+                try {
+                    const attr = UE.PBZBlueprintFunctionLibrary.MakeAttribute(
+                        name, UE.BasicAttributeSet.StaticClass());
+                    const value = UE.PBZBlueprintFunctionLibrary.GetAttributeFromCharacter(player, attr);
+                    log("readout attr " + name + "=" + value);
+                }
+                catch (error) {
+                    log("readout attr " + name + " failed: " + error);
+                }
+            }
+        }
+
+        const index = Number(backpack.GetCurrentShaqiWeaponIndex());
+        const weapons = backpack.GetShaqiWeapons();
+        let weaponID = "";
+        try {
+            if (weapons && weapons.IsValidIndex(index)) {
+                weaponID = weapons.Get(index);
+            }
+        }
+        catch (_) {
+            weaponID = "";
+        }
+        const level = weaponID ? Number(backpack.GetWeaponLevel(weaponID, false)) : 0;
+        log("readout shadow-weapon index=" + index + " id=" + weaponID + " level=" + level);
+        if (weaponID) {
+            dumpTagMap("readout shadow-combat-l1", backpack.GetWeaponCombatAttribute(weaponID, false, 1));
+            dumpTagMap("readout shadow-combat-l30", backpack.GetWeaponCombatAttribute(weaponID, false, level));
+            dumpTagMap("readout shadow-ui-ui", backpack.GetWeaponCurrentGEUIData(weaponID, false, false));
+            dumpTagMap("readout shadow-ui-combat", backpack.GetWeaponCurrentGEUIData(weaponID, false, true));
+            dumpShaqiWeaponData(backpack, weaponID, level, UE);
+            try {
+                const data = backpack.GetShaqiWeaponTableData(weaponID);
+                const config = data && data.WeaponConfig && data.WeaponConfig.LoadSynchronous();
+                if (config) {
+                    const puerts = require("puerts");
+                    const power = puerts.$ref(0);
+                    const shachiPower = puerts.$ref(0);
+                    try {
+                        UE.PBZ_WeaponConfigBase.GetWeaponPower(
+                            config, player, power, shachiPower);
+                        log("readout shadow-power power=" + puerts.$unref(power)
+                            + " shachiPower=" + puerts.$unref(shachiPower));
+                    }
+                    catch (error) {
+                        log("readout shadow-power failed: " + error);
+                    }
+                    const isNormal = puerts.$ref(false);
+                    const success = puerts.$ref(false);
+                    const map = UE.PBZBackPackSubsystem.GetWeaponGEUIDataByConfig(
+                        config, isNormal, success);
+                    log("readout shadow-config success=" + puerts.$unref(success)
+                        + " isNormal=" + puerts.$unref(isNormal));
+                    dumpTagMap("readout shadow-config-ui", map);
+                }
+                else {
+                    log("readout shadow-config=none");
+                }
+            }
+            catch (error) {
+                log("readout shadow-config failed: " + error);
+            }
+        }
+
+        const weaponUI = hud.W_WeaponUI;
+        if (weaponUI) {
+            const candidates = [
+                ["PureShachiNum", weaponUI.PureShachiNum],
+                ["PureShachiImage", weaponUI.PureShachiImage],
+                ["PureShaChiAction", weaponUI.PureShaChiAction],
+                ["CombatArtActionOverlay", weaponUI.CombatArtActionOverlay],
+                ["ShaChiAbilityAction", weaponUI.ShaChiAbilityAction],
+                ["ShaqiWeapon", weaponUI.ShaqiWeapon],
+                ["Overlay_ShaChiWeapon_1", weaponUI.Overlay_ShaChiWeapon_1],
+                ["Overlay_ShaChiWeapon_2", weaponUI.Overlay_ShaChiWeapon_2],
+            ];
+            for (const [name, widget] of candidates) {
+                const slot = anchors.findSlotOverlay(widget);
+                log("readout widget " + name + "=" + anchors.describeWidget(widget)
+                    + " slot=" + anchors.describeWidget(slot));
+            }
+        }
+    }
+    catch (error) {
+        log("readout failed: " + error);
+    }
 }
 
 function drawBorders(hud) {
@@ -201,6 +771,16 @@ function drawBorders(hud) {
             log("outline skipped " + anchor.id + " (no overlay host)");
         }
     }
+    attachActionGizmo(UE, hud);
+    const weaponUI = hud && hud.W_WeaponUI;
+    if (weaponUI) {
+        attachWidgetGizmo(UE, weaponUI.PureShachiImage, [0.25, 1.0, 0.35], "pure-shachi-icon");
+        attachWidgetGizmo(UE, weaponUI.PureShachiNum, [0.25, 1.0, 0.35], "pure-shachi-count");
+        attachWidgetGizmo(UE, weaponUI.NS_UI_PureShaChi_Bullet_002,
+            [1.0, 0.75, 0.1], "pure-shachi-bullet-002");
+        attachWidgetGizmo(UE, weaponUI.ShaChiAbilityAction, [1.0, 0.25, 0.25], "shadow-weapon-key");
+        attachWidgetGizmo(UE, weaponUI.BulletNum, [0.25, 0.8, 1.0], "shadow-source-count");
+    }
     applyVisibility(visible);
     log("drawn=" + entries.length + " visible=" + visible);
 }
@@ -226,6 +806,7 @@ function ensureBorders() {
             return false;
         }
         drawBorders(hud);
+        dumpCombatReadouts(hud);
         return entries.length > 0;
     }
     catch (error) {

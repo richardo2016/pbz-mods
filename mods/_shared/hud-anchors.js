@@ -192,6 +192,9 @@ function collectAnchors(hud) {
         addAnchor(anchors, "weapon-main-2", "weapon 2", weapon.MainWeaponOverlay_1, "weapon");
         addAnchor(anchors, "weapon-shachi-1", "shachi 1", weapon.Overlay_ShaChiWeapon_1, "weapon");
         addAnchor(anchors, "weapon-shachi-2", "shachi 2", weapon.Overlay_ShaChiWeapon_2, "weapon");
+        addAnchor(anchors, "combat-art-overlay", "combat art overlay",
+            weapon.CombatArtActionOverlay, "control");
+        addAnchor(anchors, "shadow-resource", "shadow resource", weapon.spirtiShadow, "control");
     }
 
     return anchors;

@@ -12,12 +12,16 @@
 // - 图标：PBZBackPackSubsystem.GetPropData(id).ItemIcon
 
 const TAG = "[属性来源]";
+const anchors = require("../_shared/hud-anchors");
 const TOGGLE_KEY = "F7";
 const POLL_MS = 60;
 const REFRESH_MS = 1000;
 const BAR_REFRESH_MS = 200;
 const BAR_ATTACH_MS = 1000;
 const BAR_LABEL_OUTSIDE_GAP = 12;
+const COMBAT_RESOURCE_REFRESH_MS = 200;
+const COMBAT_RESOURCE_ATTACH_MS = 1000;
+const COMBAT_RESOURCE_BOTTOM_OFFSET = -60;
 const HUB_WIDTH = 3200;
 const HUB_HEIGHT = 1440;
 const HUB_INSET = 60;
@@ -48,6 +52,9 @@ let hudFont = null;
 let hudFontObject = null;
 let barLabels = null;
 let barAttachAttempts = 0;
+let combatResourceLabel = null;
+let combatResourceHost = null;
+let combatResourceSlot = null;
 
 function log(message) {
     try {
@@ -731,6 +738,188 @@ function noteBarAttach(message) {
     }
 }
 
+function combatResourceLive() {
+    try {
+        return !!(combatResourceLabel && combatResourceLabel.widget
+            && combatResourceLabel.widget.GetParent());
+    }
+    catch (_) {
+        return false;
+    }
+}
+
+function removeCombatResourceLabel() {
+    try {
+        if (combatResourceLabel && combatResourceHost
+            && typeof combatResourceHost.RemoveChild === "function") {
+            combatResourceHost.RemoveChild(combatResourceLabel.widget);
+        }
+        if (combatResourceLabel && typeof combatResourceLabel.widget.RemoveFromParent === "function") {
+            combatResourceLabel.widget.RemoveFromParent();
+        }
+    }
+    catch (_) {
+        // ignore
+    }
+    combatResourceLabel = null;
+    combatResourceHost = null;
+    combatResourceSlot = null;
+}
+
+function ensureCombatResourceLabel() {
+    try {
+        if (combatResourceLive()) {
+            return true;
+        }
+        removeCombatResourceLabel();
+        if (!gameInstance) {
+            return false;
+        }
+        const UE = require("ue");
+        const pc = UE.GameplayStatics.GetPlayerController(gameInstance, 0);
+        if (!pc) {
+            return false;
+        }
+        if (!hudFontObject) {
+            hudFontObject = loadGameFont(UE);
+        }
+        let hud = null;
+        try {
+            hud = UE.PBZHUDLayout.GetHUDLayout(pc || gameInstance);
+        }
+        catch (_) {
+            hud = null;
+        }
+        const weaponUI = hud && hud.W_WeaponUI;
+        const action = weaponUI && weaponUI.PureShaChiAction;
+        const pnum = weaponUI && weaponUI.PureShachiNum;
+        if (!weaponUI || (!action && !pnum)) {
+            return false;
+        }
+        let host = null;
+        try {
+            // G、精纯杀气图标、原来的数字 2 都在这个 100x100 行容器里。
+            host = pnum.GetParent();
+        }
+        catch (_) {
+            host = null;
+        }
+        if (!host) {
+            host = anchors.findSlotOverlay(action || pnum);
+        }
+        if (!host) {
+            log("combat resource: slot not found");
+            return false;
+        }
+        const label = makeText(UE, host, "--/--", 15, [0.74, 0.56, 1.0]);
+        let sourceFontUsed = false;
+        try {
+            const sourceFont = pnum && pnum.Font;
+            if (sourceFont) {
+                label.SetFont(sourceFont);
+                sourceFontUsed = true;
+                log("combat resource font from PureShachiNum size="
+                    + sourceFont.Size + " typeface=" + sourceFont.TypefaceFontName);
+            }
+        }
+        catch (_) {
+            // fall through to the shared game font
+        }
+        if (!sourceFontUsed) {
+            try {
+                const boldFont = fontFor(UE, 15);
+                if (boldFont) {
+                    boldFont.TypefaceFontName = "Bold";
+                    label.SetFont(boldFont);
+                }
+            }
+            catch (_) {
+                // fall through
+            }
+        }
+        try {
+            label.SetJustification(1);
+            label.SetMinDesiredWidth(72);
+        }
+        catch (_) {
+            // optional styling
+        }
+        try {
+            label.SetShadowColorAndOpacity(new UE.LinearColor(0, 0, 0, 0.9));
+            label.SetShadowOffset(new UE.Vector2D(1, 1));
+        }
+        catch (_) {
+            // optional styling
+        }
+        const slot = host.AddChildToOverlay(label);
+        if (!slot) {
+            label.RemoveFromParent();
+            return false;
+        }
+        slot.SetHorizontalAlignment(2);
+        slot.SetVerticalAlignment(3);
+        slot.SetPadding(new UE.Margin(0, 0, 0, COMBAT_RESOURCE_BOTTOM_OFFSET));
+        slot.SetZOrder(20);
+        combatResourceLabel = { widget: label };
+        combatResourceHost = host;
+        combatResourceSlot = slot;
+        log("combat resource attached host=" + anchors.describeWidget(host));
+        return true;
+    }
+    catch (error) {
+        log("combat resource attach failed: " + error);
+        return false;
+    }
+}
+
+function refreshCombatResource() {
+    try {
+        if (!gameInstance || !ensureCombatResourceLabel()) {
+            return;
+        }
+        const UE = require("ue");
+        const pc = UE.GameplayStatics.GetPlayerController(gameInstance, 0);
+        if (!pc) {
+            return;
+        }
+        const player = UE.GameplayStatics.GetPlayerCharacter(gameInstance, 0);
+        let count = player ? readAttribute(UE, player, "UltimateChargeCount") : null;
+        let max = player ? readAttribute(UE, player, "UltimateChargeCount_Max") : null;
+        const charge = player ? readAttribute(UE, player, "UltimateCharge") : null;
+        const chargeMax = player ? readAttribute(UE, player, "UltimateCharge_Max") : null;
+        let current = count;
+        if (count !== null && charge !== null && chargeMax !== null
+            && isFinite(count) && isFinite(charge) && isFinite(chargeMax) && chargeMax > 0) {
+            // 显示“已充满层数 + 下一层进度”，例如 2 + 26.695/100 = 2.267/3。
+            current = count + Math.min(0.999999, Math.max(0, charge / chargeMax));
+        }
+        if (current === null || max === null || !isFinite(current) || !isFinite(max) || max <= 0) {
+            const backpack = UE.SubsystemBlueprintLibrary.GetWorldSubsystem(
+                pc, UE.PBZBackPackSubsystem.StaticClass());
+            if (backpack) {
+                current = Number(backpack.GetCurrentUltimateCharge());
+                max = Number(backpack.GetMaxUltimateCharge());
+            }
+        }
+        const text = isFinite(current) && isFinite(max)
+            ? formatCombatResource(current, max)
+            : "--/--";
+        combatResourceLabel.widget.SetText(
+            UE.KismetTextLibrary.Conv_StringToText(text));
+    }
+    catch (error) {
+        log("combat resource refresh failed: " + error);
+    }
+}
+
+function formatCombatResource(current, max) {
+    const maxText = String(Math.round(max));
+    if (Math.abs(current - Math.round(current)) < 0.0005) {
+        return String(Math.round(current)) + "/" + maxText;
+    }
+    return current.toFixed(3) + "/" + maxText;
+}
+
 function readBarFallback(bar, ratioName, maxName) {
     try {
         const max = Number(bar[maxName]);
@@ -1063,6 +1252,7 @@ function stop() {
     clearTimers();
     removePanel();
     removeBarLabels();
+    removeCombatResourceLabel();
     gameInstance = null;
     key = null;
     wasDown = false;
@@ -1076,6 +1266,7 @@ log("started");
 try {
     gameInstance = require("puerts").argv.getByName("GameInstance");
     ensureBarLabels();
+    ensureCombatResourceLabel();
 }
 catch (error) {
     log("initial bar label attach failed: " + error);
@@ -1083,6 +1274,8 @@ catch (error) {
 every(poll, POLL_MS);
 every(ensureBarLabels, BAR_ATTACH_MS);
 every(refreshBarLabels, BAR_REFRESH_MS);
+every(ensureCombatResourceLabel, COMBAT_RESOURCE_ATTACH_MS);
+every(refreshCombatResource, COMBAT_RESOURCE_REFRESH_MS);
 every(() => {
     if (visible) {
         refresh();
