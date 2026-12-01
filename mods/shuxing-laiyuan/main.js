@@ -13,6 +13,8 @@
 
 const TAG = "[属性来源]";
 const anchors = require("../_shared/hud-anchors");
+const buffProbe = require("./buff-probe");
+const danceFanProbe = require("./dance-fan-probe");
 const TOGGLE_KEY = "F7";
 const POLL_MS = 60;
 const REFRESH_MS = 1000;
@@ -27,6 +29,15 @@ const HUB_HEIGHT = 1440;
 const HUB_INSET = 60;
 const PANEL_TOP = 180;
 const PANEL_WIDTH = 520;
+const BUFF_PANEL_WIDTH = 380;
+const BUFF_PANEL_GAP = 0;
+const BUFF_REFRESH_MS = 500;
+const BUFF_HOTKEY_ACTION = "PBZ_Laiyuan_ToggleBuffs";
+const BUFF_HOTKEY_ATTACH_MS = 1000;
+const BUFF_PANEL_GROUPS = {
+    amp: { title: "增幅/减伤", side: "left" },
+    basic: { title: "基础", side: "right" },
+};
 const ICON_SIZE = 26;
 const ROW_COLOR = [0.93, 0.91, 0.87];
 const DIM_COLOR = [0.66, 0.64, 0.60];
@@ -64,6 +75,7 @@ let barAttachAttempts = 0;
 let combatResourceLabel = null;
 let combatResourceHost = null;
 let combatResourceSlot = null;
+let buffPanels = { basic: null, amp: null };
 let embeddedRows = [];
 let embedWidget = null;
 let embedSlot = null;
@@ -81,6 +93,12 @@ let debugOutlineSig = "";
 let debugKey = null;
 let debugWasDown = false;
 let debugStyle = false;
+let buffKey = null;
+let buffWasDown = false;
+let buffVisible = true;
+let buffHotkey = null;
+let buffHotkeyEventActive = false;
+let buffHotkeyFailureLogged = false;
 let lastDebugKeyAt = 0;
 let embedScheduled = null;
 let appearanceHook = null;
@@ -491,6 +509,775 @@ function designBounds(UE) {
 
 function designLeft(UE) {
     return designBounds(UE).left;
+}
+
+function buffPanelPosition(UE) {
+    const size = UE.WidgetLayoutLibrary.GetViewportSize(gameInstance);
+    const design = Math.min(size.X, size.Y * (HUB_WIDTH / HUB_HEIGHT));
+    const hubLeft = Math.max(0, (size.X - design) / 2);
+    let x = hubLeft - BUFF_PANEL_WIDTH - BUFF_PANEL_GAP;
+    let y = 0;
+    if (x < 8) {
+        // 没有左侧 outer 空间时，退回 hub 左上角。
+        x = designLeft(UE);
+        y = 12;
+    }
+    return { x, y };
+}
+
+function removeBuffPanel() {
+    if (!buffPanel) {
+        return;
+    }
+    try {
+        if (buffPanel.host && typeof buffPanel.host.RemoveChild === "function") {
+            buffPanel.host.RemoveChild(buffPanel.sizeBox);
+        }
+    }
+    catch (_) {
+        // ignore
+    }
+    try {
+        if (typeof buffPanel.sizeBox.RemoveFromParent === "function") {
+            buffPanel.sizeBox.RemoveFromParent();
+        }
+    }
+    catch (_) {
+        // ignore
+    }
+    buffPanel = null;
+}
+
+function ensureBuffPanel() {
+    const UE = require("ue");
+    const pc = UE.GameplayStatics.GetPlayerController(gameInstance, 0);
+    let hud = null;
+    try {
+        hud = UE.PBZHUDLayout.GetHUDLayout(pc || gameInstance);
+    }
+    catch (_) {
+        hud = null;
+    }
+    const scan = scanHud(hud);
+    const host = scan.rootOverlay;
+    if (!host) {
+        return false;
+    }
+    log("buff panel host[" + kind + "]=" + describeWidget(host));
+    const hostName = safeFullNameOf(host);
+    if (buffPanel) {
+        try {
+            buffPanel.sizeBox.GetVisibility();
+            if (buffPanel.hostName === hostName) {
+                return true;
+            }
+        }
+        catch (_) {
+            // stale widget
+        }
+        removeAllBuffPanels();
+    }
+    if (!hudFontObject) {
+        hudFontObject = loadGameFont(UE);
+    }
+    if (!hudFont) {
+        hudFont = scan.font;
+    }
+    const sizeBox = UE.NewObject(UE.SizeBox.StaticClass(), gameInstance);
+    sizeBox.SetWidthOverride(BUFF_PANEL_WIDTH);
+    const border = UE.NewObject(UE.Border.StaticClass(), sizeBox);
+    border.SetBrushColor(new UE.LinearColor(
+        PANEL_BG[0], PANEL_BG[1], PANEL_BG[2], PANEL_BG[3]));
+    border.SetPadding(new UE.Margin(12, 10, 12, 10));
+    sizeBox.SetContent(border);
+    const box = UE.NewObject(UE.VerticalBox.StaticClass(), border);
+    border.SetContent(box);
+    const title = makeText(UE, border, "增益/Buffs", 17, ROW_COLOR);
+    box.AddChildToVerticalBox(title).SetPadding(new UE.Margin(2, 0, 2, 4));
+    box.AddChildToVerticalBox(makeLine(UE, box)).SetPadding(new UE.Margin(0, 0, 0, 4));
+    const rowsBox = UE.NewObject(UE.VerticalBox.StaticClass(), border);
+    box.AddChildToVerticalBox(rowsBox);
+    const slot = host.AddChildToOverlay(sizeBox);
+    if (!slot) {
+        return false;
+    }
+    try {
+        slot.SetHorizontalAlignment(1);
+        slot.SetVerticalAlignment(1);
+        slot.SetPadding(new UE.Margin(0, 0, 0, 0));
+        slot.SetZOrder(80);
+    }
+    catch (_) {
+        // ignore
+    }
+    try {
+        sizeBox.SetVisibility(3);
+    }
+    catch (_) {
+        // ignore
+    }
+    buffPanel = {
+        host,
+        hostName,
+        sizeBox,
+        slot,
+        box,
+        rowsBox,
+        title,
+        rows: [],
+        lastSig: "",
+        lastKeys: [],
+    };
+    return true;
+}
+
+function updateBuffPanel() {
+    try {
+        const UE = require("ue");
+        const summary = buffProbe.getSummary();
+        if (!summary.rows.length) {
+            if (buffPanel) {
+                try {
+                    buffPanel.sizeBox.SetVisibility(1);
+                }
+                catch (_) {
+                    // ignore
+                }
+            }
+            return;
+        }
+        if (!ensureBuffPanel()) {
+            return;
+        }
+        const pos = buffPanelPosition(UE);
+        try {
+            buffPanel.slot.SetPadding(new UE.Margin(pos.x, pos.y, 0, 0));
+        }
+        catch (_) {
+            // ignore
+        }
+        try {
+            buffPanel.title.SetText(UE.KismetTextLibrary.Conv_StringToText(
+                "增益/Buffs（" + summary.count + "）"));
+        }
+        catch (_) {
+            // ignore
+        }
+        const signature = JSON.stringify(summary.rows);
+        if (signature === buffPanel.lastSig) {
+            try {
+                buffPanel.sizeBox.SetVisibility(3);
+            }
+            catch (_) {
+                // ignore
+            }
+            return;
+        }
+        buffPanel.lastSig = signature;
+        try {
+            while (buffPanel.rowsBox.GetChildrenCount() > 0) {
+                buffPanel.rowsBox.RemoveChildAt(0);
+            }
+        }
+        catch (_) {
+            // ignore
+        }
+        let lastGroup = "";
+        const previousKeys = {};
+        for (const key of (buffPanel.lastKeys || [])) {
+            previousKeys[key] = true;
+        }
+        const currentKeys = [];
+        for (const item of summary.rows) {
+            currentKeys.push(item.key);
+            if (item.group !== lastGroup) {
+                if (lastGroup) {
+                    const line = makeLine(UE, buffPanel.rowsBox);
+                    buffPanel.rowsBox.AddChildToVerticalBox(line)
+                        .SetPadding(new UE.Margin(0, 5, 0, 5));
+                }
+                const label = makeText(UE, buffPanel.rowsBox, item.group, 11, DIM_COLOR);
+                buffPanel.rowsBox.AddChildToVerticalBox(label)
+                    .SetPadding(new UE.Margin(2, 0, 2, 3));
+                lastGroup = item.group;
+            }
+            const isNew = Object.keys(previousKeys).length > 0 && !previousKeys[item.key];
+            const rowBorder = UE.NewObject(UE.Border.StaticClass(), buffPanel.rowsBox);
+            try {
+                rowBorder.SetBrushColor(isNew
+                    ? new UE.LinearColor(1.0, 0.85, 0.25, 0.18)
+                    : new UE.LinearColor(0, 0, 0, 0));
+                rowBorder.SetPadding(new UE.Margin(4, 2, 4, 2));
+            }
+            catch (_) {
+                // ignore
+            }
+            const row = UE.NewObject(UE.HorizontalBox.StaticClass(), rowBorder);
+            try {
+                rowBorder.SetContent(row);
+            }
+            catch (_) {
+                // ignore
+            }
+            if (isNew) {
+                setTimeout(() => {
+                    try {
+                        rowBorder.SetBrushColor(new UE.LinearColor(0, 0, 0, 0));
+                    }
+                    catch (_) {
+                        // ignore
+                    }
+                }, 3000);
+            }
+            const left = UE.NewObject(UE.VerticalBox.StaticClass(), row);
+            const leftSlot = row.AddChildToHorizontalBox(left);
+            try {
+                const fill = new UE.SlateChildSize();
+                fill.Value = 1;
+                fill.SizeRule = 1;
+                leftSlot.SetSize(fill);
+            }
+            catch (_) {
+                // ignore
+            }
+            const cnText = makeText(UE, left, item.cn, 14, ROW_COLOR);
+            left.AddChildToVerticalBox(cnText).SetPadding(new UE.Margin(0, 0, 0, 0));
+            const enText = makeText(UE, left, item.key, 11, DIM_COLOR);
+            left.AddChildToVerticalBox(enText).SetPadding(new UE.Margin(0, 0, 0, 0));
+            const valueColor = item.beneficial
+                ? [0.35, 1.0, 0.5]
+                : [1.0, 0.55, 0.2];
+            const valueText = makeText(UE, row, item.formula, 14, valueColor);
+            const valueSlot = row.AddChildToHorizontalBox(valueText);
+            try {
+                valueSlot.SetHorizontalAlignment(3);
+                valueSlot.SetVerticalAlignment(2);
+                valueSlot.SetPadding(new UE.Margin(8, 0, 0, 0));
+            }
+            catch (_) {
+                // ignore
+            }
+            buffPanel.rowsBox.AddChildToVerticalBox(rowBorder)
+                .SetPadding(new UE.Margin(0, 2, 0, 2));
+        }
+        buffPanel.lastKeys = currentKeys;
+        try {
+            buffPanel.sizeBox.SetVisibility(3);
+        }
+        catch (_) {
+            // ignore
+        }
+    }
+    catch (error) {
+        log("buff panel failed: " + error);
+    }
+}
+
+function buffPanelPositionFor(UE, side, hostWidth) {
+    const size = UE.WidgetLayoutLibrary.GetViewportSize(gameInstance);
+    const design = Math.min(size.X, size.Y * (HUB_WIDTH / HUB_HEIGHT));
+    const hubLeft = Math.max(0, (size.X - design) / 2);
+    const hubRight = hubLeft + design;
+    const bounds = designBounds(UE);
+    if (side === "left") {
+        let x = hubLeft - BUFF_PANEL_WIDTH - BUFF_PANEL_GAP;
+        let y = 0;
+        if (x < 8) {
+            x = bounds.left;
+            y = 0;
+        }
+        return { x, y };
+    }
+    let x = hubRight + BUFF_PANEL_GAP;
+    let y = 0;
+    const hostW = hostWidth > 0 ? hostWidth : design;
+    if (x + BUFF_PANEL_WIDTH > hostW - 8) {
+        x = hostW - BUFF_PANEL_WIDTH;
+        y = 0;
+    }
+    return { x, y };
+}
+
+function removeBuffPanelKind(kind) {
+    const panel = buffPanels[kind];
+    if (!panel) {
+        return;
+    }
+    try {
+        if (panel.host && typeof panel.host.RemoveChild === "function") {
+            panel.host.RemoveChild(panel.sizeBox);
+        }
+    }
+    catch (_) {
+        // ignore
+    }
+    try {
+        if (typeof panel.sizeBox.RemoveFromParent === "function") {
+            panel.sizeBox.RemoveFromParent();
+        }
+    }
+    catch (_) {
+        // ignore
+    }
+    buffPanels[kind] = null;
+}
+
+function removeAllBuffPanels() {
+    removeBuffPanelKind("amp");
+    removeBuffPanelKind("basic");
+}
+
+function ensureBuffPanelKind(kind) {
+    const config = BUFF_PANEL_GROUPS[kind];
+    if (!config) {
+        return false;
+    }
+    const UE = require("ue");
+    const pc = UE.GameplayStatics.GetPlayerController(gameInstance, 0);
+    let hud = null;
+    try {
+        hud = UE.PBZHUDLayout.GetHUDLayout(pc || gameInstance);
+    }
+    catch (_) {
+        hud = null;
+    }
+    const scan = scanHud(hud);
+    const host = scan.rootOverlay;
+    if (!host) {
+        return false;
+    }
+    const hostName = safeFullNameOf(host);
+    const existing = buffPanels[kind];
+    if (existing) {
+        try {
+            existing.sizeBox.GetVisibility();
+            if (existing.hostName === hostName) {
+                return true;
+            }
+        }
+        catch (_) {
+            // stale widget
+        }
+        removeBuffPanelKind(kind);
+    }
+    if (!hudFontObject) {
+        hudFontObject = loadGameFont(UE);
+    }
+    if (!hudFont) {
+        hudFont = scan.font;
+    }
+    const sizeBox = UE.NewObject(UE.SizeBox.StaticClass(), gameInstance);
+    sizeBox.SetWidthOverride(BUFF_PANEL_WIDTH);
+    const border = UE.NewObject(UE.Border.StaticClass(), sizeBox);
+    border.SetBrushColor(new UE.LinearColor(
+        PANEL_BG[0], PANEL_BG[1], PANEL_BG[2], PANEL_BG[3]));
+    border.SetPadding(new UE.Margin(12, 10, 12, 10));
+    sizeBox.SetContent(border);
+    const box = UE.NewObject(UE.VerticalBox.StaticClass(), border);
+    border.SetContent(box);
+    const title = makeText(UE, border, config.title, 17, ROW_COLOR);
+    box.AddChildToVerticalBox(title).SetPadding(new UE.Margin(2, 0, 2, 4));
+    box.AddChildToVerticalBox(makeLine(UE, box)).SetPadding(new UE.Margin(0, 0, 0, 4));
+    const rowsBox = UE.NewObject(UE.VerticalBox.StaticClass(), border);
+    box.AddChildToVerticalBox(rowsBox);
+    const slot = host.AddChildToOverlay(sizeBox);
+    if (!slot) {
+        return false;
+    }
+    try {
+        slot.SetHorizontalAlignment(1);
+        slot.SetVerticalAlignment(1);
+        slot.SetPadding(new UE.Margin(0, 0, 0, 0));
+        slot.SetZOrder(80);
+    }
+    catch (_) {
+        // ignore
+    }
+    try {
+        sizeBox.SetVisibility(3);
+    }
+    catch (_) {
+        // ignore
+    }
+    buffPanels[kind] = {
+        kind,
+        host,
+        hostName,
+        sizeBox,
+        slot,
+        box,
+        rowsBox,
+        title,
+        lastSig: "",
+        lastKeys: [],
+    };
+    return true;
+}
+
+function renderBuffRows(UE, panel, rows) {
+    try {
+        while (panel.rowsBox.GetChildrenCount() > 0) {
+            panel.rowsBox.RemoveChildAt(0);
+        }
+    }
+    catch (_) {
+        // ignore
+    }
+    const previousKeys = {};
+    for (const key of (panel.lastKeys || [])) {
+        previousKeys[key] = true;
+    }
+    const currentKeys = [];
+    for (const item of rows) {
+        currentKeys.push(item.key);
+        const isNew = Object.keys(previousKeys).length > 0 && !previousKeys[item.key];
+        const rowBorder = UE.NewObject(UE.Border.StaticClass(), panel.rowsBox);
+        try {
+            rowBorder.SetBrushColor(isNew
+                ? new UE.LinearColor(1.0, 0.85, 0.25, 0.18)
+                : new UE.LinearColor(0, 0, 0, 0));
+            rowBorder.SetPadding(new UE.Margin(4, 2, 4, 2));
+        }
+        catch (_) {
+            // ignore
+        }
+        const row = UE.NewObject(UE.HorizontalBox.StaticClass(), rowBorder);
+        try {
+            rowBorder.SetContent(row);
+        }
+        catch (_) {
+            // ignore
+        }
+        if (isNew) {
+            setTimeout(() => {
+                try {
+                    rowBorder.SetBrushColor(new UE.LinearColor(0, 0, 0, 0));
+                }
+                catch (_) {
+                    // ignore
+                }
+            }, 3000);
+        }
+        const left = UE.NewObject(UE.VerticalBox.StaticClass(), row);
+        const leftSlot = row.AddChildToHorizontalBox(left);
+        try {
+            const fill = new UE.SlateChildSize();
+            fill.Value = 1;
+            fill.SizeRule = 1;
+            leftSlot.SetSize(fill);
+        }
+        catch (_) {
+            // ignore
+        }
+        const cnText = makeText(UE, left, item.cn, 14, ROW_COLOR);
+        left.AddChildToVerticalBox(cnText).SetPadding(new UE.Margin(0, 0, 0, 0));
+        const enText = makeText(UE, left, item.key, 11, DIM_COLOR);
+        left.AddChildToVerticalBox(enText).SetPadding(new UE.Margin(0, 0, 0, 0));
+        const valueColor = item.beneficial
+            ? [0.35, 1.0, 0.5]
+            : [1.0, 0.55, 0.2];
+        const valueText = makeText(UE, row, item.formula, 14, valueColor);
+        const valueSlot = row.AddChildToHorizontalBox(valueText);
+        try {
+            valueSlot.SetHorizontalAlignment(3);
+            valueSlot.SetVerticalAlignment(2);
+            valueSlot.SetPadding(new UE.Margin(8, 0, 0, 0));
+        }
+        catch (_) {
+            // ignore
+        }
+        panel.rowsBox.AddChildToVerticalBox(rowBorder)
+            .SetPadding(new UE.Margin(0, 2, 0, 2));
+    }
+    panel.lastKeys = currentKeys;
+}
+
+function updateBuffPanels() {
+    try {
+        const UE = require("ue");
+        const summary = buffProbe.getSummary();
+        const groups = { basic: [], amp: [] };
+        for (const row of summary.rows) {
+            if (row.group === "增幅/减伤") {
+                groups.amp.push(row);
+            }
+            else {
+                groups.basic.push(row);
+            }
+        }
+        const danceFan = typeof danceFanProbe.getState === "function"
+            ? danceFanProbe.getState()
+            : null;
+        if (danceFan && danceFan.equipped) {
+            const percent = Math.round(danceFan.bonus * 1000) / 10;
+            const meters = (danceFan.distance / 100).toFixed(1);
+            const maxMeters = Math.round(danceFan.maxDistance / 100);
+            groups.amp.push({
+                key: "DanceFan",
+                cn: "舞扇",
+                formula: "+" + percent + "% (" + meters + "m/" + maxMeters + "m)",
+                beneficial: true,
+                group: "武器",
+            });
+        }
+        for (const kind of ["amp", "basic"]) {
+            const rows = groups[kind];
+            if (!rows.length) {
+                if (buffPanels[kind]) {
+                    try {
+                        buffPanels[kind].sizeBox.SetVisibility(1);
+                    }
+                    catch (_) {
+                        // ignore
+                    }
+                }
+                continue;
+            }
+            if (!ensureBuffPanelKind(kind)) {
+                continue;
+            }
+            const panel = buffPanels[kind];
+            const pos = buffPanelPositionFor(UE, BUFF_PANEL_GROUPS[kind].side);
+            try {
+                panel.slot.SetPadding(new UE.Margin(pos.x, pos.y, 0, 0));
+            }
+            catch (_) {
+                // ignore
+            }
+            try {
+                panel.title.SetText(UE.KismetTextLibrary.Conv_StringToText(
+                    buffPanelTitle(kind, rows.length)));
+            }
+            catch (_) {
+                // ignore
+            }
+            const signature = JSON.stringify(rows);
+            if (signature !== panel.lastSig) {
+                panel.lastSig = signature;
+                renderBuffRows(UE, panel, rows);
+            }
+            try {
+                panel.sizeBox.SetVisibility(buffVisible ? 3 : 1);
+            }
+            catch (_) {
+                // ignore
+            }
+        }
+    }
+    catch (error) {
+        log("buff panels failed: " + error);
+    }
+}
+
+function buffPanelTitle(kind, count) {
+    return BUFF_PANEL_GROUPS[kind].title + "（" + count + "） · F7 "
+        + (buffVisible ? "隐藏" : "显示");
+}
+
+function applyBuffVisibility() {
+    const UE = require("ue");
+    for (const kind of ["amp", "basic"]) {
+        const panel = buffPanels[kind];
+        if (!panel) {
+            continue;
+        }
+        const count = panel.lastKeys ? panel.lastKeys.length : 0;
+        try {
+            panel.sizeBox.SetVisibility(buffVisible && count > 0 ? 3 : 1);
+        }
+        catch (_) {
+            // ignore
+        }
+        try {
+            panel.title.SetText(UE.KismetTextLibrary.Conv_StringToText(
+                buffPanelTitle(kind, count)));
+        }
+        catch (_) {
+            // ignore
+        }
+    }
+}
+
+function toggleBuffPanels(source) {
+    buffVisible = !buffVisible;
+    applyBuffVisibility();
+    log("buff panel " + (buffVisible ? "shown" : "hidden") + " (" + source + ")");
+}
+
+function teardownBuffHotkey() {
+    const hotkey = buffHotkey;
+    buffHotkey = null;
+    buffHotkeyEventActive = false;
+    if (!hotkey) {
+        return;
+    }
+    try {
+        const UE = require("ue");
+        if (hotkey.root && typeof hotkey.root.StopListeningForInputAction === "function") {
+            hotkey.root.StopListeningForInputAction(
+                BUFF_HOTKEY_ACTION, UE.EInputEvent.IE_Pressed);
+        }
+    }
+    catch (_) {
+        // ignore
+    }
+    try {
+        if (hotkey.registeredInput && hotkey.root
+            && typeof hotkey.root.UnregisterInputComponent === "function") {
+            hotkey.root.UnregisterInputComponent();
+        }
+    }
+    catch (_) {
+        // ignore
+    }
+    try {
+        if (hotkey.settings && hotkey.mapping) {
+            hotkey.settings.RemoveActionMapping(hotkey.mapping, true);
+        }
+    }
+    catch (_) {
+        // ignore
+    }
+    log("buff hotkey: event unbound");
+}
+
+// 优先把 F7 接到 HUD UserWidget 的输入组件上；UUserWidget 会把它转发到
+// PlayerController.InputComponent，因此不需要 Slate 焦点。轮询只在绑定失败时兜底。
+function ensureBuffHotkey() {
+    if (buffHotkeyEventActive) {
+        return true;
+    }
+    try {
+        const UE = require("ue");
+        if (!gameInstance) {
+            return false;
+        }
+        const pc = UE.GameplayStatics.GetPlayerController(gameInstance, 0);
+        if (!pc) {
+            return false;
+        }
+        let hud = null;
+        try {
+            hud = UE.PBZHUDLayout.GetHUDLayout(pc || gameInstance);
+        }
+        catch (_) {
+            hud = null;
+        }
+        if (!hud) {
+            return false;
+        }
+        const candidates = [];
+        try {
+            const root = hud.WidgetTree && hud.WidgetTree.RootWidget;
+            if (root && typeof root.ListenForInputAction === "function") {
+                candidates.push({ widget: root, label: "root " + safeFullNameOf(root) });
+            }
+        }
+        catch (_) {
+            // ignore
+        }
+        try {
+            if (typeof hud.ListenForInputAction === "function") {
+                candidates.push({ widget: hud, label: "hud " + safeFullNameOf(hud) });
+            }
+        }
+        catch (_) {
+            // ignore
+        }
+        if (!candidates.length) {
+            if (!buffHotkeyFailureLogged) {
+                buffHotkeyFailureLogged = true;
+                log("buff hotkey: no UserWidget input listener yet");
+            }
+            return false;
+        }
+        const settings = UE.InputSettings.GetInputSettings();
+        if (!settings) {
+            return false;
+        }
+        const mapping = new UE.InputActionKeyMapping();
+        mapping.ActionName = BUFF_HOTKEY_ACTION;
+        mapping.Key = new UE.Key("F7");
+        try {
+            settings.RemoveActionMapping(mapping, false);
+        }
+        catch (_) {
+            // ignore
+        }
+        settings.AddActionMapping(mapping, true);
+        const listener = makeInputDelegate(() => toggleBuffPanels("event"));
+        for (const candidate of candidates) {
+            const widget = candidate.widget;
+            let registeredInput = false;
+            try {
+                if (!widget.InputComponent
+                    && typeof widget.RegisterInputComponent === "function") {
+                    widget.RegisterInputComponent();
+                    registeredInput = true;
+                }
+            }
+            catch (_) {
+                registeredInput = false;
+            }
+            try {
+                widget.ListenForInputAction(
+                    BUFF_HOTKEY_ACTION, UE.EInputEvent.IE_Pressed, false, listener);
+                let listening = true;
+                try {
+                    if (typeof widget.IsListeningForInputAction === "function") {
+                        listening = !!widget.IsListeningForInputAction(BUFF_HOTKEY_ACTION);
+                    }
+                }
+                catch (_) {
+                    // ignore
+                }
+                if (!listening) {
+                    throw new Error("IsListeningForInputAction=false");
+                }
+                buffHotkey = {
+                    root: widget,
+                    settings,
+                    mapping,
+                    registeredInput,
+                };
+                buffHotkeyEventActive = true;
+                buffHotkeyFailureLogged = false;
+                log("buff hotkey: event bound via " + candidate.label
+                    + " action=" + BUFF_HOTKEY_ACTION);
+                return true;
+            }
+            catch (error) {
+                log("buff hotkey: bind failed via " + candidate.label + ": " + error);
+                try {
+                    if (registeredInput
+                        && typeof widget.UnregisterInputComponent === "function") {
+                        widget.UnregisterInputComponent();
+                    }
+                }
+                catch (_) {
+                    // ignore
+                }
+            }
+        }
+        try {
+            settings.RemoveActionMapping(mapping, true);
+        }
+        catch (_) {
+            // ignore
+        }
+        if (!buffHotkeyFailureLogged) {
+            buffHotkeyFailureLogged = true;
+            log("buff hotkey: event bind failed; polling fallback stays active");
+        }
+        return false;
+    }
+    catch (error) {
+        if (!buffHotkeyFailureLogged) {
+            buffHotkeyFailureLogged = true;
+            log("buff hotkey: setup failed; polling fallback stays active: " + error);
+        }
+        return false;
+    }
 }
 
 function readCount(UE, pc, itemID) {
@@ -3542,39 +4329,43 @@ function applyDebugStyle() {
     }
 }
 
-// F7 浮层保留但默认不出现、不绑定按键；F8 只切换外观页嵌入面板的调试底色。
+// F7 正常走 UserWidget.ListenForInputAction；只有事件绑定失败时才轮询保底。
+// F8 由角色页/外观页的 OnPreviewKeyDown hook 与 hud-anchor-debug 独立处理。
 function poll() {
     try {
         const UE = require("ue");
         if (!gameInstance) {
             gameInstance = require("puerts").argv.getByName("GameInstance");
         }
-        if (!debugKey) {
-            debugKey = makeKey(UE, DEBUG_KEY);
-            if (debugKey) {
-                log("debug key: " + DEBUG_KEY);
+        if (buffHotkeyEventActive) {
+            return;
+        }
+        if (!buffKey) {
+            buffKey = makeKey(UE, "F7");
+            if (buffKey) {
+                log("buff toggle key: F7");
             }
         }
-        if (!gameInstance || !debugKey) {
+        if (!gameInstance || !buffKey) {
             return;
         }
         const pc = UE.GameplayStatics.GetPlayerController(gameInstance, 0);
         if (!pc) {
             return;
         }
-        let down = !!pc.IsInputKeyDown(debugKey);
-        try {
-            down = down || !!pc.WasInputKeyJustPressed(debugKey);
+        if (buffKey) {
+            let buffDown = !!pc.IsInputKeyDown(buffKey);
+            try {
+                buffDown = buffDown || !!pc.WasInputKeyJustPressed(buffKey);
+            }
+            catch (_) {
+                // ignore
+            }
+            if (buffDown && !buffWasDown) {
+                toggleBuffPanels("poll");
+            }
+            buffWasDown = buffDown;
         }
-        catch (_) {
-            // 部分输入模式下不可用
-        }
-        if (down && !debugWasDown) {
-            debugStyle = !debugStyle;
-            applyDebugStyle();
-            log("debug style " + (debugStyle ? "on" : "off"));
-        }
-        debugWasDown = down;
     }
     catch (_) {
         // 世界尚未就绪
@@ -3609,6 +4400,25 @@ function removePanel() {
 
 function stop() {
     clearTimers();
+    try {
+        danceFanProbe.stop();
+    }
+    catch (_) {
+        // ignore
+    }
+    try {
+        buffProbe.stop();
+    }
+    catch (_) {
+        // ignore
+    }
+    try {
+        removeAllBuffPanels();
+    }
+    catch (_) {
+        // ignore
+    }
+    teardownBuffHotkey();
     try {
         removeDebugInputEntry(debugInputHost);
         removeSystembaseInput();
@@ -3748,6 +4558,12 @@ function stop() {
     debugKey = null;
     debugWasDown = false;
     debugStyle = false;
+    buffKey = null;
+    buffWasDown = false;
+    buffVisible = true;
+    buffHotkey = null;
+    buffHotkeyEventActive = false;
+    buffHotkeyFailureLogged = false;
     hudFont = null;
     hudFontObject = null;
     barAttachAttempts = 0;
@@ -3757,9 +4573,12 @@ function stop() {
 log("started");
 try {
     gameInstance = require("puerts").argv.getByName("GameInstance");
+    buffProbe.start(gameInstance, updateBuffPanels);
+    danceFanProbe.start(gameInstance);
     debugStyle = !!globalThis.pbzAppearanceDebug;
     ensureBarLabels();
     ensureCombatResourceLabel();
+    ensureBuffHotkey();
     hookCharacterHost();
 }
 catch (error) {
@@ -3769,6 +4588,9 @@ every(ensureBarLabels, BAR_ATTACH_MS);
 every(refreshBarLabels, BAR_REFRESH_MS);
 every(ensureCombatResourceLabel, COMBAT_RESOURCE_ATTACH_MS);
 every(refreshCombatResource, COMBAT_RESOURCE_REFRESH_MS);
+every(updateBuffPanels, BUFF_REFRESH_MS);
+every(ensureBuffHotkey, BUFF_HOTKEY_ATTACH_MS);
+every(poll, POLL_MS);
 // 数值没有可靠的变更事件，保留低频刷新；只在面板可见时执行。
 every(() => {
     if (visible || embedActive) {

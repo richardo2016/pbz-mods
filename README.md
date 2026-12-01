@@ -14,7 +14,7 @@ Every mod must export `stop()` and clean up its timers and events there.
 
 | Mod | Folder | What it does |
 | --- | --- | --- |
-| 属性来源 (Attribute Sources) | `mods/shuxing-laiyuan` | Shows black stone / amber counts, their permanent bonuses and live character stats. It also keeps `current/max` on the player health/Shachi bars and shows pure-Shachi `current/max` under the combat-art slot. Toggle the panel with `F7`. |
+| 属性来源 (Attribute Sources) | `mods/shuxing-laiyuan` | Shows black stone / amber counts, live character stats and active buffs as two HUD panels (增幅/减伤 and 基础). It also keeps `current/max` on the player health/Shachi bars, shows pure-Shachi `current/max` under the combat-art slot, and adds a 武器 section for the Dance Fan damage bonus. Toggle the panels with `F7`. |
 | HUD 锚点边框 (HUD Anchor Borders) | `mods/hud-anchor-debug` | Debug helper: outlines the player bars and quick-slot controls. Hidden by default; toggle with `F8`. Uses the shared `mods/_shared/hud-anchors.js` resolver. |
 
 ## Install a mod
@@ -71,6 +71,19 @@ medicine slot is `WB_quickslot.TopOverlay`; the bottom slot is the nearest
 `Overlay_ShaChiWeapon_2`. Layout bounds are square while the diamond artwork
 overflows them, so rectangular debug borders are expected to look larger than
 the diamond.
+
+## Live buff panels
+
+`mods/shuxing-laiyuan` reads active gameplay effects every 500 ms and renders
+two HUD panels:
+
+- **增幅/减伤** on the left, including percentage-based modifiers.
+- **基础** on the right for flat character attributes.
+- **武器** inside the left panel when the Dance Fan accessory (`AC_AnimMovement`)
+  is equipped. The value comes from the active `GA_Accessory_AnimMovement_*`
+  ability: `min(Total Distance * Distance Damage Multiplier, Max Amplification)`.
+
+All reads are passive. The mod does not write gameplay values or save data.
 
 ## License
 
